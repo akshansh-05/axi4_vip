@@ -60,6 +60,7 @@ class axi_wr_monitor #(
         bit [DATA_WIDTH-1:0] data;
         bit [STRB_WIDTH-1:0] strb;
         bit                  last;
+        int unsigned         wait_cycles;
     } w_beat_t;
 
     typedef struct {
@@ -107,13 +108,20 @@ class axi_wr_monitor #(
     endtask : collect_aw_channel
 
     virtual task collect_w_channel();
+        int unsigned wait_cycles = 0;
         forever begin
             @(vif.wr_mon_cb);
-            if (vif.wr_mon_cb.wvalid && vif.wr_mon_cb.wready) begin
+            if (!vif.wr_mon_cb.wvalid) begin
+                wait_cycles = 0;
+            end else if (vif.wr_mon_cb.wvalid && !vif.wr_mon_cb.wready) begin
+                wait_cycles++;
+            end else if (vif.wr_mon_cb.wvalid && vif.wr_mon_cb.wready) begin
                 w_beat_t beat;
-                beat.data = vif.wr_mon_cb.wdata;
-                beat.strb = vif.wr_mon_cb.wstrb;
-                beat.last = vif.wr_mon_cb.wlast;
+                beat.data        = vif.wr_mon_cb.wdata;
+                beat.strb        = vif.wr_mon_cb.wstrb;
+                beat.last        = vif.wr_mon_cb.wlast;
+                beat.wait_cycles = wait_cycles;
+                wait_cycles      = 0;
                 w_q.push_back(beat);
             end
         end
@@ -154,17 +162,19 @@ class axi_wr_monitor #(
             txn.burst      = desc.burst;
             txn.addr_delay = desc.wait_states;
 
-            txn.data  = new[desc.len + 1];
-            txn.strb  = new[desc.len + 1];
-            txn.wlast = new[desc.len + 1];
+            txn.data       = new[desc.len + 1];
+            txn.strb       = new[desc.len + 1];
+            txn.wlast      = new[desc.len + 1];
+            txn.data_delay = new[desc.len + 1];
 
             for (int i = 0; i <= desc.len; i++) begin
                 wait (w_q.size() > 0);
                 begin
                     w_beat_t beat = w_q.pop_front();
-                    txn.data[i]  = beat.data;
-                    txn.strb[i]  = beat.strb;
-                    txn.wlast[i] = beat.last; // Capture actual observed WLAST signal from DUT
+                    txn.data[i]       = beat.data;
+                    txn.strb[i]       = beat.strb;
+                    txn.wlast[i]      = beat.last; // Capture actual observed WLAST signal from DUT
+                    txn.data_delay[i] = beat.wait_cycles;
 
                     // DUT-output protocol check: WLAST framing (AXI4 A3.4.1)
                     // WLAST is driven by the DMA master — a framing violation is a real DUT bug.

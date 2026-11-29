@@ -60,10 +60,14 @@ class axis_rd_monitor #(
         bit                  got_last;
         int unsigned         cur_delay;
         int unsigned         stall_cycles;
+        int unsigned         cur_consec_stall;
+        int unsigned         max_consec_stall;
 
-        got_last     = 1'b0;
-        cur_delay    = 0;
-        stall_cycles = 0;
+        got_last         = 1'b0;
+        cur_delay        = 0;
+        stall_cycles     = 0;
+        cur_consec_stall = 0;
+        max_consec_stall = 0;
 
         while (!got_last && !vif.rst) begin
             @(vif.mon_cb);
@@ -72,6 +76,12 @@ class axis_rd_monitor #(
             // Count downstream consumer backpressure: DUT has valid data, but sink holds TREADY low
             if (vif.mon_cb.tvalid && !vif.mon_cb.tready) begin
                 stall_cycles++;
+                cur_consec_stall++;
+                if (cur_consec_stall > max_consec_stall) begin
+                    max_consec_stall = cur_consec_stall;
+                end
+            end else if (vif.mon_cb.tready) begin
+                cur_consec_stall = 0;
             end
 
             // Accepted beat handshake (TVALID && TREADY)
@@ -110,7 +120,8 @@ class axis_rd_monitor #(
         item.keep        = new[keep_q.size()];
         item.user        = new[user_q.size()];
         item.delay       = new[delay_q.size()];
-        item.ready_delay = stall_cycles;
+        item.ready_delay            = stall_cycles;
+        item.max_consec_ready_delay = max_consec_stall;
 
         foreach (data_q[i]) begin
             item.data[i]  = data_q[i];

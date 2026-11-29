@@ -579,8 +579,8 @@ class dma_scoreboard #(
       s2mm_status_mismatches++;
     end
     
-    // Update expected address for next burst
-    desc.expected_next_awaddr = t.addr + ((t.len + 1) * STRB_WIDTH);
+    // Update expected address for next burst (mask low bits so unaligned Burst 0 advances to next aligned boundary)
+    desc.expected_next_awaddr = (t.addr & ~(STRB_WIDTH - 1)) + ((t.len + 1) * STRB_WIDTH);
     
     // 6. Extract actual data bytes qualified by WSTRB
     for (int i = 0; i <= t.len; i++) begin

@@ -213,6 +213,7 @@ merge_cov_mm2s:
 	@echo "==============================================================================="
 	@echo " [IMC] Merging Coverage Across All MM2S Tests into $(MERGED_MM2S_DIR)"
 	@echo "==============================================================================="
+	@rm -rf cov_work/scope/$(MERGED_MM2S_DIR) cov_html_report_mm2s cov_mm2s_summary.txt cov_mm2s_detail.txt
 	@mkdir -p cov_html_report_mm2s
 	$(IMC_CMD) -execcmd "\
 		merge -out $(MERGED_MM2S_DIR) $(foreach t,$(MM2S_TESTS),cov_work/scope/$(t)); \
@@ -275,6 +276,7 @@ merge_cov_s2mm:
 	@echo "==============================================================================="
 	@echo " [IMC] Merging Coverage Across All S2MM Tests into $(MERGED_S2MM_DIR)"
 	@echo "==============================================================================="
+	@rm -rf cov_work/scope/$(MERGED_S2MM_DIR) cov_html_report_s2mm cov_s2mm_summary.txt cov_s2mm_detail.txt
 	@mkdir -p cov_html_report_s2mm
 	$(IMC_CMD) -execcmd "\
 		merge -out $(MERGED_S2MM_DIR) $(foreach t,$(S2MM_TESTS),cov_work/scope/$(t)); \
@@ -337,6 +339,7 @@ merge_cov_conc:
 	@echo "==============================================================================="
 	@echo " [IMC] Merging Coverage Across All Concurrency Tests into $(MERGED_CONC_DIR)"
 	@echo "==============================================================================="
+	@rm -rf cov_work/scope/$(MERGED_CONC_DIR) cov_html_report_conc cov_conc_summary.txt cov_conc_detail.txt
 	@mkdir -p cov_html_report_conc
 	$(IMC_CMD) -execcmd "\
 		merge -out $(MERGED_CONC_DIR) $(foreach t,$(CONC_TESTS),cov_work/scope/$(t)); \
@@ -399,6 +402,7 @@ merge_cov:
 	@echo "==============================================================================="
 	@echo " [IMC] Merging Unified Coverage Across ALL Tests (MM2S + S2MM + CONC) into $(MERGED_ALL_DIR)"
 	@echo "==============================================================================="
+	@rm -rf cov_work/scope/$(MERGED_ALL_DIR) cov_html_report cov_merged_summary.txt cov_merged_detail.txt cov_report.txt cov_detailed_report.txt
 	@mkdir -p cov_html_report
 	$(IMC_CMD) -execcmd "\
 		merge -out $(MERGED_ALL_DIR) $(foreach t,$(ALL_DMA_TESTS),cov_work/scope/$(t)); \
@@ -447,6 +451,7 @@ IMC_CMD := env -i HOME=$(HOME) USER=$(USER) DISPLAY=$(DISPLAY) \
 # Generate Text and HTML Coverage Reports using Cadence IMC
 report_cov:
 	@echo "[IMC] Generating Summary and Detailed Coverage Reports using VMANAGER2009..."
+	@rm -rf cov_html_report cov_report.txt cov_detailed_report.txt
 	@mkdir -p cov_html_report
 	$(IMC_CMD) -load cov_work/scope/$(TEST) -execcmd "\
 	    report -summary -out cov_report.txt -metrics all; \

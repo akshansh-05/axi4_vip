@@ -17,6 +17,46 @@ class dma_wr_partial_len_test extends dma_base_test;
         super.new(name, parent);
     endfunction : new
 
+    // Helper task to launch a single partial-length write descriptor + stream packet
+    task automatic run_partial_wr(
+        string               iter_name,
+        bit [15:0]           addr,
+        int unsigned         buf_len,
+        int unsigned         num_beats,
+        bit [STRB_WIDTH-1:0] last_keep,
+        bit [7:0]            tag,
+        int unsigned         settle_delay
+    );
+        wr_desc_seq_type  wr_desc_seq;
+        axis_pkt_seq_type axis_pkt_seq;
+
+        `uvm_info(get_type_name(), $sformatf("%s: dest_addr = 0x%04h, buffer_len = %0dB, stream = %0d beats (last_keep=4'b%04b), tag = 0x%02h",
+                  iter_name, addr, buf_len, num_beats, last_keep, tag), UVM_LOW)
+
+        wr_desc_seq = wr_desc_seq_type::type_id::create($sformatf("wr_desc_%s", iter_name));
+        wr_desc_seq.dest_addr  = addr;
+        wr_desc_seq.buffer_len = buf_len;
+        wr_desc_seq.xfer_tag   = tag;
+
+        axis_pkt_seq = axis_pkt_seq_type::type_id::create($sformatf("axis_pkt_%s", iter_name));
+        axis_pkt_seq.num_packets              = 1;
+        axis_pkt_seq.min_beats                = num_beats;
+        axis_pkt_seq.max_beats                = num_beats;
+        axis_pkt_seq.forced_last_keep         = last_keep;
+        axis_pkt_seq.force_full_last_keep     = (last_keep == {STRB_WIDTH{1'b1}});
+        axis_pkt_seq.max_delay                = 0;
+        axis_pkt_seq.inter_packet_delay       = 0;
+        axis_pkt_seq.inter_beat_delay         = 0;
+        axis_pkt_seq.initial_delay            = 0;
+        axis_pkt_seq.enable_random_beat_delay = 0;
+
+        fork
+            wr_desc_seq.start(env.dma_wr_desc_agent.seqr);
+            axis_pkt_seq.start(env.axis_wr_agent.seqr);
+        join
+        #(settle_delay);
+    endtask : run_partial_wr
+
     virtual task run_phase(uvm_phase phase);
         wr_desc_seq_type  wr_desc_seq;
         axis_pkt_seq_type axis_pkt_seq;
@@ -114,6 +154,15 @@ class dma_wr_partial_len_test extends dma_base_test;
             end
         join
         #400;
+
+        // Sub-iteration 4: 1B Exact-Fit Partial Write (1 beat, last_keep=4'b0001) -> closes Block #64
+        run_partial_wr("subiter4_1b_exact",     16'h2000,  1, 1, 4'b0001, 8'h1B, 400);
+
+        // Sub-iteration 5: 2B Partial Desc with 4B Stream (1 beat, last_keep=4'b1111) -> closes Blocks #66/#67 & Expr #14.1.2/#14.1.3
+        run_partial_wr("subiter5_2b_excess_1b", 16'h2000,  2, 1, 4'b1111, 8'h1C, 400);
+
+        // Sub-iteration 6: 13B Partial Desc with 16B Stream (4 beats, last_keep=4'b1111) -> closes Block #68
+        run_partial_wr("subiter6_13b_excess",   16'h2000, 13, 4, 4'b1111, 8'h1D, 400);
 
         #500;
         phase.drop_objection(this, "Completed S2MM_06 Partial Length Write Test");

@@ -1,9 +1,9 @@
 // File: dma_rd_backpressure_test.sv
 // Description: Feature Test for MM2S_06: Stream Destination Backpressure & Pipeline Flow Control.
-//              Structured in 3 sequential phases (executing Phase 1 first for isolated verification):
-//              - Phase 1: Stage 2 ARREADY Stall & Inter-Descriptor Lockout (Tags 0x0A & 0x0B) [ACTIVE]
-//              - Phase 2: Stage 4/5 Skid FIFO Half-Full Watermark & Upstream RREADY Clamping (Tag 0x0C) [DEFERRED]
-//              - Phase 3: Full-Pipeline Simultaneous Jitter & TLAST Status Synchronization (Tag 0x0D) [DEFERRED]
+//              Structured in 3 sequential phases:
+//              - Phase 1: Stage 2 ARREADY Stall & Inter-Descriptor Lockout (Tags 0x0A & 0x0B)
+//              - Phase 2: Stage 4/5 Skid FIFO Half-Full Watermark & Upstream RREADY Clamping (128B, Tag 0x0C)
+//              - Phase 3: Full-Pipeline Simultaneous Jitter & TLAST Status Synchronization (Tag 0x0D)
 
 `ifndef DMA_RD_BACKPRESSURE_TEST_SV
 `define DMA_RD_BACKPRESSURE_TEST_SV
@@ -31,12 +31,12 @@ class dma_rd_backpressure_test extends dma_base_test;
     endfunction : configure_agents
 
     virtual task run_phase(uvm_phase phase);
-        desc_seq_type   desc_seq1, desc_seq2;
+        desc_seq_type   desc_seq1, desc_seq2, desc_seq3, desc_seq4;
         stream_seq_type stream_seq;
 
         phase.raise_objection(this, "Starting MM2S_06 Pipeline Backpressure Test");
 
-        `uvm_info(get_type_name(), "Starting MM2S_06 Pipeline Backpressure Test (Phase 1 Active)", UVM_LOW)
+        `uvm_info(get_type_name(), "Starting MM2S_06 Pipeline Backpressure Test (Phases 1-3 Active)", UVM_LOW)
 
         // Phase 1: Stage 2 ARREADY Stall & Inter-Descriptor Lockout
         `uvm_info(get_type_name(), "Executing Phase 1: Stage 2 ARREADY Stall (5 cycles) & Descriptor Lockout (Tags 0x0A, 0x0B)", UVM_LOW)
@@ -69,28 +69,30 @@ class dma_rd_backpressure_test extends dma_base_test;
         join
         #300;
 
-        // Phase 2: Stage 4 & 5 Skid FIFO Half-Full Watermark & Upstream RREADY Clamping
-        `uvm_info(get_type_name(), "Sub-iteration 2: Sustained 20-cycle TREADY freeze midway -> RREADY clamping (Tag 0x0C)", UVM_LOW)
+        // Phase 2: Stage 4 & 5 Skid FIFO Half-Full Watermark & Upstream RREADY Clamping (128B = 32 beats)
+        // Accepting 5 beats leaves 27 pending; a 25-cycle TREADY freeze fills out_fifo >= 16 entries,
+        // asserting out_fifo_half_full_reg -> clamping m_axis_read_data_tready_int & m_axi_rready.
+        `uvm_info(get_type_name(), "Sub-iteration 2: 128B read with 25-cycle TREADY freeze -> FIFO half-full & RREADY clamping (Tag 0x0C)", UVM_LOW)
         cfg_rd.enable_arready_stall = 1'b0;
         cfg_rd.initial_rdata_delay  = 0;
         cfg_rd.enable_r_bubbles     = 1'b0;
 
         desc_seq3 = desc_seq_type::type_id::create("desc_seq3");
         desc_seq3.start_addr = 16'h3000;
-        desc_seq3.xfer_len   = 64;
+        desc_seq3.xfer_len   = 128;
         desc_seq3.xfer_tag   = 8'h0C;
 
         stream_seq = stream_seq_type::type_id::create("stream_seq_iter2");
         stream_seq.bp_mode       = AXIS_BP_MIDWAY_FREEZE;
-        stream_seq.num_beats     = 16;
-        stream_seq.freeze_beat   = 7;
-        stream_seq.freeze_cycles = 20;
+        stream_seq.num_beats     = 32;
+        stream_seq.freeze_beat   = 5;
+        stream_seq.freeze_cycles = 25;
 
         fork
             stream_seq.start(env.axis_rd_agent.seqr);
             desc_seq3.start(env.dma_rd_desc_agent.seqr);
         join
-        #400;
+        #600;
 
         // Phase 3: Full-Pipeline Simultaneous Jitter & TLAST Status Synchronization
         `uvm_info(get_type_name(), "Sub-iteration 3: Full-Pipeline Concurrent Jitter & TLAST Status Sync (Tag 0x0D)", UVM_LOW)

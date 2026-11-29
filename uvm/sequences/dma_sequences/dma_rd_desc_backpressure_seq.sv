@@ -30,7 +30,7 @@ class dma_rd_desc_backpressure_seq #(
 
     // Constraints for backpressure test descriptors
     constraint c_bp_rules {
-        xfer_len inside {[4 : 64]};
+        xfer_len inside {[4 : 256]};
         start_addr[1:0] == 2'b00;
         xfer_len[1:0]   == 2'b00;
         start_addr + xfer_len <= (1 << ADDR_WIDTH) - 1;

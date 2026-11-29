@@ -40,8 +40,8 @@ class dma_wr_desc_partial_len_seq #(
         // Length must NOT be a multiple of 4 bytes
         buffer_len[1:0] != 2'b00;
 
-        // Transfer length within single burst capacity
-        buffer_len inside {[4 : 63]};
+        // Transfer length within single burst capacity (includes 1-3B sub-word single-beat writes)
+        buffer_len inside {[1 : 63]};
 
         // Memory space bounds check: avoid 16-bit address overflow
         dest_addr + buffer_len <= (1 << ADDR_WIDTH) - 1;

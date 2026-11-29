@@ -95,6 +95,93 @@ class dma_wr_early_term_test extends dma_base_test;
         join
         #500;
 
+        // Sub-iteration 3: Exact Burst-Boundary Early Termination (Desc=128B, Stream=64B / 16 Beats, Tag=0x0E)
+        // Burst 1 ends at 64B (output_last_cycle_reg=1) with TLAST asserted while Burst 2 is still pending
+        // (last_transfer_reg == 0) -> covers Expr #13.1.1.
+        `uvm_info(get_type_name(), "Sub-iteration 3: Exact Burst-Boundary Early Termination (Desc=128B, Stream=64B / 16 Beats, Tag=0x0E)", UVM_LOW)
+        wr_desc_seq = wr_desc_seq_type::type_id::create("wr_desc_seq_iter3");
+        wr_desc_seq.dest_addr  = 16'h2800;
+        wr_desc_seq.buffer_len = 128; // Promised 128B (last_transfer_reg = 0 on Burst 1)
+        wr_desc_seq.xfer_tag   = 8'h0E;
+
+        axis_pkt_seq = axis_pkt_seq_type::type_id::create("axis_pkt_seq_iter3");
+        axis_pkt_seq.num_packets              = 1;
+        axis_pkt_seq.min_beats                = 16; // Exactly 64B (ends right on Burst 1 boundary)
+        axis_pkt_seq.max_beats                = 16;
+        axis_pkt_seq.forced_last_keep         = 4'b1111;
+        axis_pkt_seq.force_full_last_keep     = 1;
+        axis_pkt_seq.max_delay                = 0;
+        axis_pkt_seq.inter_packet_delay       = 0;
+        axis_pkt_seq.inter_beat_delay         = 0;
+        axis_pkt_seq.initial_delay            = 0;
+        axis_pkt_seq.enable_random_beat_delay = 0;
+
+        fork
+            begin
+                wr_desc_seq.start(env.dma_wr_desc_agent.seqr);
+            end
+            begin
+                axis_pkt_seq.start(env.axis_wr_agent.seqr);
+            end
+        join
+        #500;
+
+        // Sub-iteration 4: 1-Beat (4B) Early TLAST + WREADY Freeze in STATE_FINISH_BURST (Tags 0x0F & 0x10)
+        // Beat count entering Sub-iter 4 is 16 + 32 + 16 = 64.
+        // 4a (Desc=64B, Stream=64B) hits global beat 66 and freezes WREADY for 35 cycles (13 beats queued).
+        // 4b (Desc=64B, Stream=4B / 1 beat) hits first_cycle_reg early TLAST (Block #77) and pushes
+        // STATE_FINISH_BURST dummy padding across the 16-entry half-full threshold (m_axi_wready_int=0 -> Block #101).
+        `uvm_info(get_type_name(), "Sub-iteration 4: 1-Beat (4B) Early TLAST under WREADY Stall in STATE_FINISH_BURST (Tags 0x0F & 0x10)", UVM_LOW)
+        cfg_wr.enable_wready_stall = 1'b1;
+        cfg_wr.wready_stall_period = 66;
+        cfg_wr.wready_stall_cycles = 35;
+
+        fork
+            begin
+                wr_desc_seq = wr_desc_seq_type::type_id::create("wr_desc_seq_iter4a");
+                wr_desc_seq.dest_addr  = 16'h4000;
+                wr_desc_seq.buffer_len = 64;
+                wr_desc_seq.xfer_tag   = 8'h0F;
+                wr_desc_seq.start(env.dma_wr_desc_agent.seqr);
+
+                wr_desc_seq = wr_desc_seq_type::type_id::create("wr_desc_seq_iter4b");
+                wr_desc_seq.dest_addr  = 16'h5000;
+                wr_desc_seq.buffer_len = 64;
+                wr_desc_seq.xfer_tag   = 8'h10;
+                wr_desc_seq.start(env.dma_wr_desc_agent.seqr);
+            end
+            begin
+                axis_pkt_seq = axis_pkt_seq_type::type_id::create("axis_pkt_seq_iter4a");
+                axis_pkt_seq.num_packets              = 1;
+                axis_pkt_seq.min_beats                = 16; // 64B pre-fill behind WREADY freeze
+                axis_pkt_seq.max_beats                = 16;
+                axis_pkt_seq.forced_last_keep         = 4'b1111;
+                axis_pkt_seq.force_full_last_keep     = 1;
+                axis_pkt_seq.max_delay                = 0;
+                axis_pkt_seq.inter_packet_delay       = 0;
+                axis_pkt_seq.inter_beat_delay         = 0;
+                axis_pkt_seq.initial_delay            = 0;
+                axis_pkt_seq.enable_random_beat_delay = 0;
+                axis_pkt_seq.start(env.axis_wr_agent.seqr);
+
+                axis_pkt_seq = axis_pkt_seq_type::type_id::create("axis_pkt_seq_iter4b");
+                axis_pkt_seq.num_packets              = 1;
+                axis_pkt_seq.min_beats                = 1;  // 1-beat (4B) early TLAST -> Block #77 & Block #101
+                axis_pkt_seq.max_beats                = 1;
+                axis_pkt_seq.forced_last_keep         = 4'b1111;
+                axis_pkt_seq.force_full_last_keep     = 1;
+                axis_pkt_seq.max_delay                = 0;
+                axis_pkt_seq.inter_packet_delay       = 0;
+                axis_pkt_seq.inter_beat_delay         = 0;
+                axis_pkt_seq.initial_delay            = 0;
+                axis_pkt_seq.enable_random_beat_delay = 0;
+                axis_pkt_seq.start(env.axis_wr_agent.seqr);
+            end
+        join
+        #1000;
+
+        cfg_wr.enable_wready_stall = 1'b0;
+
         #500;
         phase.drop_objection(this, "Completed S2MM_07 Early Stream Termination Test");
     endtask : run_phase

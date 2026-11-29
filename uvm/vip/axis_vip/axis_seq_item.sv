@@ -26,8 +26,9 @@ class axis_seq_item #(
     rand bit [USER_WIDTH-1:0]  user[];   // Sideband TUSER per beat
 
     // Handshake and flow control timing
-    rand int unsigned          delay[];      // Master: Inter-beat delay cycles before asserting TVALID
-    rand int unsigned          ready_delay;  // Slave: Cycles to deassert TREADY before asserting it
+    rand int unsigned          delay[];                  // Master: Inter-beat delay cycles before asserting TVALID
+    rand int unsigned          ready_delay;              // Slave: Cycles to deassert TREADY before asserting it
+    int unsigned               max_consec_ready_delay;   // Monitor: Max contiguous TREADY=0 stall while TVALID=1
 
     // Constraints for legal AXI-Stream packets
     constraint c_payload_size {
@@ -73,8 +74,9 @@ class axis_seq_item #(
         `uvm_field_int      (id,           UVM_ALL_ON)
         `uvm_field_int      (dest,         UVM_ALL_ON)
         `uvm_field_array_int(user,         UVM_ALL_ON)
-        `uvm_field_array_int(delay,        UVM_ALL_ON | UVM_DEC)
-        `uvm_field_int      (ready_delay,  UVM_ALL_ON | UVM_DEC)
+        `uvm_field_array_int(delay,                  UVM_ALL_ON | UVM_DEC)
+        `uvm_field_int      (ready_delay,            UVM_ALL_ON | UVM_DEC)
+        `uvm_field_int      (max_consec_ready_delay, UVM_ALL_ON | UVM_DEC)
     `uvm_object_utils_end
 
     function new(string name = "axis_seq_item");

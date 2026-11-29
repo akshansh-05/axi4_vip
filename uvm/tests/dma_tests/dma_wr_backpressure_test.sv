@@ -103,6 +103,47 @@ class dma_wr_backpressure_test extends dma_base_test;
         join
         #600;
 
+        // Sub-iteration 3: Skid-FIFO Half-Full Watermark & Multi-Burst AWVALID Hold (128B, Tag 0x15)
+        // Drives 128B (32 beats = 2 x 16-beat bursts) at wire-speed ingress (inter_beat_delay = 0)
+        // while stalling WREADY for 30 continuous cycles after beat 50 and stalling AWREADY for 20-22 cycles
+        // so out_fifo reaches >=16 entries (out_fifo_half_full_reg / m_axi_wready_int) and
+        // STATE_START holds waiting on Burst 1's active AWVALID (Block #39 / Expr #8.1.3).
+        `uvm_info(get_type_name(), "Executing Sub-iteration 3: 128B Deep WREADY FIFO Freeze & Multi-Burst AWREADY Hold (Tag 0x15)", UVM_LOW)
+
+        cfg_wr.enable_awready_stall = 1'b1;
+        cfg_wr.min_awready_delay    = 20;
+        cfg_wr.max_awready_delay    = 22;
+        cfg_wr.enable_wready_stall  = 1'b1;
+        cfg_wr.wready_stall_period  = 50; // Hits at global beat 50 (beat 2 of this sub-iteration)
+        cfg_wr.wready_stall_cycles  = 30;
+        cfg_wr.bvalid_delay         = 2;
+
+        wr_desc_seq = wr_desc_seq_type::type_id::create("wr_desc_seq_iter3");
+        wr_desc_seq.dest_addr  = 16'h2400;
+        wr_desc_seq.buffer_len = 128; // 32 beats = 128 bytes (two 16-beat bursts)
+        wr_desc_seq.xfer_tag   = 8'h15;
+
+        axis_pkt_seq = axis_pkt_seq_type::type_id::create("axis_pkt_seq_iter3");
+        axis_pkt_seq.num_packets              = 1;
+        axis_pkt_seq.min_beats                = 32;
+        axis_pkt_seq.max_beats                = 32;
+        axis_pkt_seq.force_full_last_keep     = 1'b1;
+        axis_pkt_seq.inter_packet_delay       = 0;
+        axis_pkt_seq.inter_beat_delay         = 0; // Continuous wire-speed push to fill out_fifo >= 16
+        axis_pkt_seq.initial_delay            = 0;
+        axis_pkt_seq.enable_random_beat_delay = 0;
+        axis_pkt_seq.max_delay                = 0;
+
+        fork
+            begin
+                wr_desc_seq.start(env.dma_wr_desc_agent.seqr);
+            end
+            begin
+                axis_pkt_seq.start(env.axis_wr_agent.seqr);
+            end
+        join
+        #1200;
+
         // Reset memory slave knobs to defaults
         cfg_wr.enable_awready_stall = 1'b0;
         cfg_wr.enable_wready_stall  = 1'b0;

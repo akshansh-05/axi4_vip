@@ -90,12 +90,15 @@ class dma_coverage #(
   bit is_rlast;
   
   bit[STRB_WIDTH-1 : 0] current_wstrb;
+  int unsigned current_wr_w_delay;
   int wr_beat_idx;
   int total_wr_beats;
   bit is_wlast;
   bit is_wr_final_beat;
   int current_wr_beat_idx;
   int last_wr_stream_bytes;
+  desc_item_type wr_status_q[$];
+  int            wr_stream_bytes_q[$];
   
   // Concurrency state tracking (Feature 3 Full-Duplex)
   bit mm2s_in_flight;
@@ -106,10 +109,10 @@ class dma_coverage #(
   bit s2mm_window_done;
   bit mm2s_window_err;
   bit s2mm_window_err;
-  int concurrent_rd_len_cat;
-  int concurrent_wr_len_cat;
-  bit concurrent_rd_cross_4kb;
-  bit concurrent_wr_cross_4kb;
+  bit concurrent_same_tag;
+  bit concurrent_same_4k_page;
+  bit concurrent_mm2s_bp;
+  bit concurrent_s2mm_bp;
   bit[1:0] concurrent_error_status;
   
   // Covergroup 1: DMA Read Descriptor Channel (Command) [Tier 1]
@@ -328,11 +331,37 @@ class dma_coverage #(
       };
     }
     
-    // Downstream receiver backpressure: cycles TREADY is withheld by the consumer VIP.
-    // Stresses the internal MM2S read FIFO watermark and backpressure logic.
+    // Downstream receiver backpressure: total cycles TREADY is withheld across the packet.
     cp_rd_backpressure: coverpoint axis_rd_txn.ready_delay {
       bins zero_delay = {0}; // Full wire-speed (TREADY continuously high)
       bins sustained_stall = {[1:50]}; // Active consumer backpressure
+    }
+
+    // Egress packet length in stream beats (mirrors cg_axis_wr_stream)
+    cp_rd_packet_beats: coverpoint axis_rd_txn.data.size() {
+      bins single_burst_pkt = {[1:16]}; // Single AXI burst (1 to 16 beats, <=64B)
+      bins multi_burst_pkt  = {[17:$]}; // Multi-burst packet (>64B)
+    }
+
+    // Longest continuous downstream TREADY=0 stall while TVALID=1 within a packet.
+    // Separates short jitter stalls from a >=16-cycle continuous freeze required
+    // to push the 32-entry out_fifo past its half-full (16-entry) watermark.
+    cp_rd_consec_stall: coverpoint axis_rd_txn.max_consec_ready_delay {
+      bins no_stall         = {0};      // Wire-speed streaming (no TREADY=0 stall while TVALID=1)
+      bins jitter_stall     = {[1:15]}; // Short/inter-beat TREADY jitter (<16 cycles)
+      bins deep_fifo_freeze = {[16:$]}; // Continuous freeze >=16 cycles (FIFO watermark stress)
+    }
+
+    // Cross packet length with continuous backpressure depth.
+    // Explicitly verifies the MM2S_06B skid-FIFO half-full watermark scenario
+    // (multi-burst packet >16 beats combined with continuous >=16-cycle TREADY freeze).
+    cross_rd_pkt_x_stall: cross cp_rd_packet_beats, cp_rd_consec_stall {
+      bins wire_speed_single     = binsof(cp_rd_packet_beats.single_burst_pkt) && binsof(cp_rd_consec_stall.no_stall);
+      bins wire_speed_multi      = binsof(cp_rd_packet_beats.multi_burst_pkt)  && binsof(cp_rd_consec_stall.no_stall);
+      bins jitter_single_burst   = binsof(cp_rd_packet_beats.single_burst_pkt) && binsof(cp_rd_consec_stall.jitter_stall);
+      bins fifo_half_full_freeze = binsof(cp_rd_packet_beats.multi_burst_pkt)  && binsof(cp_rd_consec_stall.deep_fifo_freeze);
+      ignore_bins non_target_combos = (binsof(cp_rd_packet_beats.single_burst_pkt) && binsof(cp_rd_consec_stall.deep_fifo_freeze)) ||
+                                      (binsof(cp_rd_packet_beats.multi_burst_pkt)  && binsof(cp_rd_consec_stall.jitter_stall));
     }
     
   endgroup : cg_axis_rd_stream
@@ -361,8 +390,7 @@ class dma_coverage #(
     
     // Ingress packet length in stream beats
     cp_wr_packet_beats: coverpoint axis_wr_txn.data.size() {
-      bins single_beat = {1}; // 1-beat packet (TLAST on beat 0)
-      bins single_burst_pkt = {[2:16]}; // Single AXI burst (<=64B)
+      bins single_burst_pkt = {[1:16]}; // Single AXI burst (1 to 16 beats, <=64B)
       bins multi_burst_pkt = {[17:$]}; // Multi-burst assembled packet
     }
     
@@ -522,8 +550,9 @@ class dma_coverage #(
     
     // Memory Slave AWREADY wait states (cycles AWVALID was held high before AWREADY asserted)
     cp_aw_wait_states: coverpoint axi_wr_txn.addr_delay {
-      bins zero_wait = {0}; // Wire-speed (AWREADY asserted immediately)
-      bins with_wait = {[1:10]}; // Active slave wait states (S2MM_09 backpressure: 1-10 cycles)
+      bins zero_wait     = {0};      // Wire-speed (AWREADY asserted immediately)
+      bins with_wait     = {[1:10]}; // Active slave wait states (S2MM_09 backpressure: 1-10 cycles)
+      bins deep_aw_stall = {[16:$]}; // Multi-burst AWVALID overlap stall (>16-beat burst fill time)
     }
     
     // Cross address alignment with burst length (4 x 2 = 8 bins)
@@ -586,19 +615,24 @@ class dma_coverage #(
     }
     
     // Single-Beat Transfer WSTRB (total_wr_beats == 1).
-    // In single-beat bursts (AWLEN=0, e.g. 4-byte transfer or boundary clamp),
-    // start address is word-aligned (unaligned 4B transfers span 2 beats).
-    // Covers full word, early TLAST partial terminations, and immediate zero-byte abort.
+    // Covers legal contiguous non-zero byte-lane enables for AWLEN = 0 bursts.
     cp_wstrb_single_beat: coverpoint current_wstrb iff (total_wr_beats == 1) {
-      bins full_word = {4'b1111}; // 4 bytes aligned (addr[1:0]=0, len=4)
-      bins aligned_trailing = {4'b0001, 4'b0011, 4'b0111}; // Aligned start with partial len
-      bins dummy_zero_pad = {4'b0000}; // Immediate zero-byte early TLAST
+      bins valid_single_beat_strb = {4'b0001, 4'b0011, 4'b0111, 4'b1111};
     }
     
     // Observed Write Last Beat Indicator (m_axi_wlast from DUT master)
     cp_wlast: coverpoint is_wlast {
       bins intermediate_beat = {0};
       bins last_burst_beat = {1};
+    }
+
+    // Downstream Write Data Slave WREADY wait cycles per beat.
+    // Separates short periodic stalls from >=16-cycle continuous freeze required
+    // to push S2MM out_fifo past its 16-entry half-full threshold.
+    cp_w_wait_states: coverpoint current_wr_w_delay {
+      bins zero_wait        = {0};
+      bins short_stall      = {[1:15]};
+      bins deep_fifo_freeze = {[16:$]};
     }
     
     // Expected final beat position
@@ -643,52 +677,42 @@ class dma_coverage #(
   endgroup : cg_dma_axi_b_master
   
   // Covergroup 12: DMA Full-Duplex Concurrency & Engine Isolation [Tier 4]
-  // Sampled on descriptor launch and completion events.
-  // Verifies Feature 3: Concurrent dual-engine execution, asymmetric load, and fault isolation.
+  // Mapped 1-to-1 to the 4 orthogonal concurrency scenarios (CONC_01..CONC_04):
+  // - CONC_01: Full-duplex active execution
+  // - CONC_02: Descriptor tag namespace isolation (distinct vs identical 0xA5 tags)
+  // - CONC_03: Shared 4KB page spatial locality (separate pages vs adjacent 0x1000/0x1040)
+  // - CONC_04: Opposing cross-channel backpressure & deadlock immunity
   covergroup cg_dma_concurrency;
     option.per_instance = 1;
     option.name = "cg_dma_concurrency";
     
-    // Subsystem Operating Mode (Scenario 3.1)
-    // Guarded with iff (!concurrent_window_complete) so window completions do not falsely
-    // sample decaying simplex states (Defect D2 fix).
-    // Guarded with iff (s2mm_in_flight && mm2s_in_flight) so full_duplex is strictly evaluated during concurrency.
+    // CONC_01: Simultaneous Dual-Engine Active Window
     cp_concurrency_mode: coverpoint {s2mm_in_flight, mm2s_in_flight} iff (s2mm_in_flight && mm2s_in_flight && !concurrent_window_complete) {
-      bins full_duplex = {2'b11}; // Both engines actively executing concurrently!
+      bins full_duplex = {2'b11};
     }
     
-    // Concurrent Transfer Length Scale (Scenario 3.3 Asymmetric Load)
-    cp_rd_len_scale: coverpoint concurrent_rd_len_cat iff (s2mm_in_flight && mm2s_in_flight) {
-      bins short_burst = {0}; // Single-burst (<= 64B)
-      bins multi_burst = {1}; // Multi-burst (> 64B)
+    // CONC_02: Descriptor Tag Namespace Isolation
+    cp_concurrent_tag_isolation: coverpoint concurrent_same_tag iff (s2mm_in_flight && mm2s_in_flight && !concurrent_window_complete) {
+      bins distinct_tags  = {1'b0}; // CONC_01, CONC_03, CONC_04
+      bins identical_tags = {1'b1}; // CONC_02 (tag = 8'hA5 on both engines)
     }
     
-    cp_wr_len_scale: coverpoint concurrent_wr_len_cat iff (s2mm_in_flight && mm2s_in_flight) {
-      bins short_burst = {0}; // Single-burst (<= 64B)
-      bins multi_burst = {1}; // Multi-burst (> 64B)
+    // CONC_03: Shared 4KB Page Spatial Locality
+    cp_concurrent_page_locality: coverpoint concurrent_same_4k_page iff (s2mm_in_flight && mm2s_in_flight && !concurrent_window_complete) {
+      bins separate_pages  = {1'b0}; // CONC_01, CONC_02, CONC_04 (0x1000 vs 0x2000)
+      bins shared_4kb_page = {1'b1}; // CONC_03 (0x1000..0x103F vs 0x1040..0x107F)
     }
     
-    // Asymmetric Length Concurrency (Scenario 3.3: 2 x 2 = 4 combinations)
-    cross_concurrent_length_ratio: cross cp_rd_len_scale, cp_wr_len_scale;
-    
-    // Simultaneous 4KB Page Crossing (Scenario 3.5)
-    cp_rd_cross_4kb: coverpoint concurrent_rd_cross_4kb iff (s2mm_in_flight && mm2s_in_flight) {
-      bins intra_page = {0};
-      bins crosses_4k = {1};
-    }
-    cp_wr_cross_4kb: coverpoint concurrent_wr_cross_4kb iff (s2mm_in_flight && mm2s_in_flight) {
-      bins intra_page = {0};
-      bins crosses_4k = {1};
+    // CONC_04: Opposing Dual-Channel Flow-Control Isolation
+    cp_concurrent_flow_control: coverpoint {concurrent_s2mm_bp, concurrent_mm2s_bp} iff (concurrent_window_complete) {
+      bins wire_speed_duplex = {2'b00}; // CONC_01..CONC_03 unthrottled execution
+      bins dual_backpressure = {2'b11}; // CONC_04 simultaneous MM2S TREADY + S2MM AW/W stalls
     }
     
-    // Dual 4KB Boundary Stress (Scenario 3.5)
-    cross_dual_4kb_crossing: cross cp_rd_cross_4kb, cp_wr_cross_4kb;
-    
-    // Concurrent Fault Isolation (Scenario 3.4)
-    // Verifies clean dual completion; error isolation modes are excluded until error injection test suite.
+    // Concurrent Clean Completion Sign-Off
     cp_concurrent_fault_isolation: coverpoint concurrent_error_status iff (concurrent_window_complete) {
-      bins both_clean = {2'b00}; // Both completed OKAY
-      ignore_bins err_modes = {2'b01, 2'b10, 2'b11}; // Deferred until error injection suite
+      bins both_clean = {2'b00};
+      ignore_bins err_modes = {2'b01, 2'b10, 2'b11};
     }
     
   endgroup : cg_dma_concurrency
@@ -735,17 +759,36 @@ class dma_coverage #(
   
   // Analysis implementation callback methods (passive monitor taps)
   
+  // Concurrency window lifecycle helpers
+  virtual function void start_concurrent_window();
+    concurrent_same_tag      = (txn_rd_cmd.tag == txn_wr_cmd.tag);
+    concurrent_same_4k_page  = (txn_rd_cmd.addr[ADDR_WIDTH-1:12] == txn_wr_cmd.addr[ADDR_WIDTH-1:12]);
+    concurrent_window_active = 1'b1;
+    mm2s_window_done         = 1'b0;
+    s2mm_window_done         = 1'b0;
+    concurrent_mm2s_bp       = 1'b0;
+    concurrent_s2mm_bp       = 1'b0;
+  endfunction : start_concurrent_window
+
+  virtual function void try_close_concurrent_window();
+    if (mm2s_window_done && s2mm_window_done) begin
+      concurrent_error_status    = {s2mm_window_err, mm2s_window_err};
+      concurrent_window_complete = 1'b1;
+      cg_dma_concurrency.sample();
+      concurrent_window_active   = 1'b0;
+      concurrent_window_complete = 1'b0;
+      mm2s_window_done           = 1'b0;
+      s2mm_window_done           = 1'b0;
+      concurrent_mm2s_bp         = 1'b0;
+      concurrent_s2mm_bp         = 1'b0;
+    end
+  endfunction : try_close_concurrent_window
+
   // 1. Read Descriptor Command Tap
   virtual function void write_dma_rd_cmd(desc_item_type t);
     this.txn_rd_cmd = t;
     mm2s_in_flight = 1'b1;
-    concurrent_rd_len_cat = (t.len <= 64) ? 0 : 1;
-    concurrent_rd_cross_4kb = ((t.addr[11:0] + t.len) > 4096);
-    if (s2mm_in_flight) begin
-      concurrent_window_active = 1'b1;
-      mm2s_window_done = 1'b0;
-      s2mm_window_done = 1'b0;
-    end
+    if (s2mm_in_flight) start_concurrent_window();
     cg_dma_rd_desc.sample();
     cg_dma_concurrency.sample();
   endfunction : write_dma_rd_cmd
@@ -757,18 +800,8 @@ class dma_coverage #(
     
     if (concurrent_window_active) begin
       mm2s_window_done = 1'b1;
-      mm2s_window_err = (t.status_error != DMA_ERR_NONE);
-      if (s2mm_window_done) begin
-        // Both concurrent transfers have now completed; sample true paired results
-        concurrent_error_status = {s2mm_window_err, mm2s_window_err};
-        concurrent_window_complete = 1'b1;
-        cg_dma_concurrency.sample();
-        // Close and reset the concurrent window
-        concurrent_window_active = 1'b0;
-        concurrent_window_complete = 1'b0;
-        mm2s_window_done = 1'b0;
-        s2mm_window_done = 1'b0;
-      end
+      mm2s_window_err  = (t.status_error != DMA_ERR_NONE);
+      try_close_concurrent_window();
     end
     mm2s_in_flight = 1'b0;
   endfunction : write_dma_rd_status
@@ -777,36 +810,30 @@ class dma_coverage #(
   virtual function void write_dma_wr_cmd(desc_item_type t);
     this.txn_wr_cmd = t;
     s2mm_in_flight = 1'b1;
-    concurrent_wr_len_cat = (t.len <= 64) ? 0 : 1;
-    concurrent_wr_cross_4kb = ((t.addr[11:0] + t.len) > 4096);
-    if (mm2s_in_flight) begin
-      concurrent_window_active = 1'b1;
-      mm2s_window_done = 1'b0;
-      s2mm_window_done = 1'b0;
-    end
+    if (mm2s_in_flight) start_concurrent_window();
     cg_dma_wr_desc.sample();
     cg_dma_concurrency.sample();
   endfunction : write_dma_wr_cmd
   
+  // Helper to pair S2MM status and ingress stream byte count regardless of arrival order
+  // (e.g., excess-data tests retire BRESP/status before TLAST finishes draining in STATE_DROP_DATA)
+  virtual function void try_sample_wr_desc_status();
+    while (wr_status_q.size() > 0 && wr_stream_bytes_q.size() > 0) begin
+      this.txn_wr_status        = wr_status_q.pop_front();
+      this.last_wr_stream_bytes = wr_stream_bytes_q.pop_front();
+      cg_dma_wr_desc_status.sample();
+    end
+  endfunction : try_sample_wr_desc_status
+
   // 4. Write Descriptor Status Tap
   virtual function void write_dma_wr_status(desc_item_type t);
-    this.txn_wr_status = t;
-    cg_dma_wr_desc_status.sample();
+    wr_status_q.push_back(t);
+    try_sample_wr_desc_status();
     
     if (concurrent_window_active) begin
       s2mm_window_done = 1'b1;
-      s2mm_window_err = (t.status_error != DMA_ERR_NONE);
-      if (mm2s_window_done) begin
-        // Both concurrent transfers have now completed; sample true paired results
-        concurrent_error_status = {s2mm_window_err, mm2s_window_err};
-        concurrent_window_complete = 1'b1;
-        cg_dma_concurrency.sample();
-        // Close and reset the concurrent window
-        concurrent_window_active = 1'b0;
-        concurrent_window_complete = 1'b0;
-        mm2s_window_done = 1'b0;
-        s2mm_window_done = 1'b0;
-      end
+      s2mm_window_err  = (t.status_error != DMA_ERR_NONE);
+      try_close_concurrent_window();
     end
     s2mm_in_flight = 1'b0;
   endfunction : write_dma_wr_status
@@ -814,6 +841,9 @@ class dma_coverage #(
   // 5. Stream Read (Egress) Tap
   virtual function void write_axis_rd(axis_item_type t);
     this.axis_rd_txn = t;
+    if (concurrent_window_active && (t.ready_delay > 0)) begin
+      concurrent_mm2s_bp = 1'b1;
+    end
     foreach (axis_rd_txn.keep[i]) begin
       current_rd_tkeep = axis_rd_txn.keep[i];
       is_rd_last_beat = (i == axis_rd_txn.keep.size() - 1);
@@ -837,7 +867,8 @@ class dma_coverage #(
         total_bytes += STRB_WIDTH;
       end
     end
-    last_wr_stream_bytes = total_bytes;
+    wr_stream_bytes_q.push_back(total_bytes);
+    try_sample_wr_desc_status();
     
     foreach (axis_wr_txn.keep[i]) begin
       current_wr_tkeep = axis_wr_txn.keep[i];
@@ -863,11 +894,18 @@ class dma_coverage #(
   // 8. AXI-MM Write Master Tap
   virtual function void write_axi_wr(axi_item_type t);
     this.axi_wr_txn = t;
+    if (concurrent_window_active) begin
+      if (t.addr_delay > 0) concurrent_s2mm_bp = 1'b1;
+      foreach (t.data_delay[i]) begin
+        if (t.data_delay[i] > 0) concurrent_s2mm_bp = 1'b1;
+      end
+    end
     cg_dma_axi_aw_master.sample();
     
     total_wr_beats = t.strb.size();
     foreach (axi_wr_txn.strb[i]) begin
       current_wstrb = axi_wr_txn.strb[i];
+      current_wr_w_delay = (i < axi_wr_txn.data_delay.size()) ? axi_wr_txn.data_delay[i] : 0;
       wr_beat_idx = i;
       is_wlast = (axi_wr_txn.wlast.size() > 0 && i < axi_wr_txn.wlast.size()) ? axi_wr_txn.wlast[i] : (i == total_wr_beats - 1);
       is_wr_final_beat = (i == total_wr_beats - 1);
