@@ -34,10 +34,7 @@ axi4_vip/
 │   ├── env/
 │   │   ├── dma_subsystem_env.sv           # 6-agent dual-mode UVM environment
 │   │   ├── dma_scoreboard.sv              # 5-stage algorithmic scoreboard (14 invariants)
-│   │   ├── dma_coverage.sv                # 12-covergroup, 172-bin functional coverage model
-│   │   ├── axi_ram_env.sv                 # Standalone SRAM verification environment
-│   │   ├── axi_scoreboard.sv              # Standalone SRAM scoreboard
-│   │   └── axi_coverage.sv                # Standalone SRAM coverage model
+│   │   └── dma_coverage.sv                # 12-covergroup, 172-bin functional coverage model
 │   ├── sequences/                         # 21 DMA feature/concurrency + SRAM sequences
 │   ├── virtual_sequences/                 # Coordinated multi-agent virtual sequences
 │   └── tests/                             # UVM test classes (21 DMA + 2 SRAM tests)
