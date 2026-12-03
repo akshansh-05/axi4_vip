@@ -1,161 +1,156 @@
-# AXI4 DMA Engine & AXI4 RAM Controller IP Cores
+# AXI4 Full-Duplex DMA UVM 1800.2 Verification IP (VIP), Coverage Closure & ASIC Synthesis
 
-[![Language](https://img.shields.io/badge/Language-Verilog--2001-blue.svg)](https://en.wikipedia.org/wiki/Verilog)
-[![Protocol](https://img.shields.io/badge/Protocol-AXI4%20%7C%20AXI4--Stream-orange.svg)](https://developer.arm.com/documentation/ihi0022/e)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Methodology](https://img.shields.io/badge/UVM-IEEE%201800.2-blue.svg)](https://standards.ieee.org/standard/1800_2-2020.html)
+[![Simulator](https://img.shields.io/badge/Cadence-Xcelium%20%7C%20IMC-orange.svg)]()
+[![Synthesis](https://img.shields.io/badge/Cadence-Genus%2020.11-informational.svg)]()
+[![Coverage](https://img.shields.io/badge/Functional%20Coverage-100.0%25%20(172%2F172)-brightgreen.svg)]()
 
 ## Overview
 
-This repository contains a high-performance, fully parameterizable RTL implementation of an **AXI4 Direct Memory Access (DMA) Engine** and an **AXI4 RAM Slave Core**, designed in Verilog-2001.
+This repository implements an **IEEE 1800.2 Universal Verification Methodology (UVM)** verification environment, three reusable Verification IP (VIP) packages, an autonomous 5-stage algorithmic scoreboard, a 21-scenario verification plan (vPlan), metric-driven coverage closure, and **Cadence Genus ASIC logic synthesis** for the full-duplex AXI4 DMA subsystem (`axi_dma` and `axi_ram` in companion repository `axi4_rtl`).
 
-The IP core enables high-throughput data transfers between memory-mapped AXI4 memory locations and streaming AXI4-Stream interfaces with minimal CPU overhead.
+Using this platform, an independent microarchitectural audit achieved **100.0% functional coverage (172/172 bins)**, **100.0% FSM coverage (21/21)**, and **97.13% post-waiver block coverage**, while exposing and rectifying a baseline RTL defect (**Defect D1**: premature status retirement prior to egress stream drain under downstream backpressure). Post-fix ASIC synthesis in Cadence Genus (`tech.lib`) closed timing at **166.67 MHz** with **+836.1 ps** setup slack (`Fmax = 193.65 MHz`), **54.61 kGE** area, and **150.86 mW** dynamic power.
 
-### Author & Credits
+### Credits
 - **Author:** Akshansh Chaurasia
-- **Supervisor:** Dr. Rakesh Palisetty (Guiding Professor)
-- **Institution:** Shiv Nadar University
-- **Department:** Department of Electrical Engineering
-- **Project:** Minor Project - AXI Verification IP & RTL Cores
+- **Supervisor:** Dr. Rakesh Palisetty
+- **Affiliation:** Department of Electrical Engineering, Shiv Nadar University, Greater Noida, India
 
 ---
 
-## Directory Structure
+## Repository Structure
 
 ```text
-AXI_VIP_Project/
-├── axi_master_rtl/
-│   ├── axi_dma.v          # Top-level AXI4 DMA wrapper module
-│   ├── axi_dma_rd.v       # AXI4 DMA Read Channel (MM-to-Stream)
-│   └── axi_dma_wr.v       # AXI4 DMA Write Channel (Stream-to-MM)
-├── axi_slave_rtl/
-│   └── axi_ram.v          # Synthesizable AXI4 BRAM/RAM Slave core
-├── docs/
-│   ├── axi_ram_spec.md    # Interface and implementation specification
-│   └── IHI0022H_amba_axi_protocol_spec.pdf  # ARM AMBA AXI & ACE Protocol Specification (Issue H)
-└── README.md              # Documentation & Specification
+axi4_vip/
+├── uvm/
+│   ├── tb_top.sv                          # Top-level testbench & dual-topology DUT/VIP binding
+│   ├── tb_params_pkg.sv                   # Global bus width & configuration parameters
+│   ├── interfaces/                        # SystemVerilog interfaces (axi_if, axis_if, dma_desc_if)
+│   ├── vip/
+│   │   ├── axi_mm_vip/                    # AXI4 Memory-Mapped VIP (axi_mm_pkg)
+│   │   ├── axis_vip/                      # AXI4-Stream VIP (axis_pkg)
+│   │   └── dma_desc_vip/                  # DMA Descriptor & Status VIP (dma_desc_pkg)
+│   ├── env/
+│   │   ├── dma_subsystem_env.sv           # 6-agent dual-mode UVM environment
+│   │   ├── dma_scoreboard.sv              # 5-stage algorithmic scoreboard (14 invariants)
+│   │   ├── dma_coverage.sv                # 12-covergroup, 172-bin functional coverage model
+│   │   ├── axi_ram_env.sv                 # Standalone SRAM verification environment
+│   │   ├── axi_scoreboard.sv              # Standalone SRAM scoreboard
+│   │   └── axi_coverage.sv                # Standalone SRAM coverage model
+│   ├── sequences/                         # 21 DMA feature/concurrency + SRAM sequences
+│   ├── virtual_sequences/                 # Coordinated multi-agent virtual sequences
+│   └── tests/                             # UVM test classes (21 DMA + 2 SRAM tests)
+├── run_dir/
+│   ├── Makefile                           # Cadence Xcelium / IMC regression & coverage flow
+│   ├── filelist.f                         # RTL + UVM compilation filelist
+│   ├── testlist.f                         # Active regression test registry
+│   ├── waves.tcl                          # SimVision waveform probe script
+│   └── pasted_imc_coverage_report.txt     # Final Cadence IMC hierarchical coverage report
+├── asic/
+│   ├── synth.tcl                          # Cadence Genus 20.11 synthesis & clock-gating script
+│   ├── run_synth.sh                       # Synthesis runner (166.67 MHz / 6.000 ns target)
+│   ├── axi_dma_synthesis_report.md        # Detailed synthesis analysis report
+│   └── reports/                           # Genus area, timing, power, gates, QoR, check_design
+├── docs/                                  # vPlan (XLSX), waiver sign-off, VIP & RTL specs
+└── paper/                                 # IEEE manuscript (ieee_manuscript.tex), figures, scripts
 ```
 
 ---
 
-## System Architecture
+## Verification Architecture
 
-```
-                       +---------------------------------------------------+
-                       |                    AXI4 DMA                       |
-                       |                                                   |
- [Read Descriptor] --->|  +------------------+     +--------------------+  |---> AXI4-Stream Read Data
-                       |  |   axi_dma_rd     |     |    axi_dma_wr      |  |
-  [Write Descriptor]-->|  |  (MM to Stream)  |     |  (Stream to MM)    |  |<--- AXI4-Stream Write Data
-                       |  +--------+---------+     +---------+----------+  |
-                       +-----------|-------------------------|-------------+
-                                   | AXI4 AR/R               | AXI4 AW/W/B
-                                   v                         v
-                       +---------------------------------------------------+
-                       |                   AXI4 Memory /                   |
-                       |                     axi_ram                       |
-                       +---------------------------------------------------+
-```
+### 1. Three Reusable VIP Packages (`uvm/vip/`)
+- **`axi_mm_pkg` (AXI4 Memory-Mapped VIP):** Reactive slave memory model and passive monitors enforcing 4KB boundary compliance (ARM AXI4 Rule A3.4.1), handshake stability, and configurable wait states.
+- **`axis_pkg` (AXI4-Stream VIP):** Variable-length producer/consumer agents (1–256 beats) with contiguous `TKEEP` masking, idle bubbles, and reactive sink backpressure/freeze stalls.
+- **`dma_desc_pkg` (DMA Descriptor VIP):** Drives read/write descriptors with tri-modal length distributions across all byte alignments and monitors status tag/byte-count completion.
+
+### 2. Dual-Mode 6-Agent Environment & 5-Stage Scoreboard (`uvm/env/`)
+- **`dma_subsystem_env`:** Supports standalone mode (active `axi_mm_vip` memory model for fault/delay injection) and loopback subsystem mode (connected to `axi_ram.v` with passive `axi_mm` monitors).
+- **`dma_scoreboard.sv`:** Enforces **14 protocol, byte-enable (`WSTRB`/`TKEEP`), and zero-leak invariants** across five stages:
+  1. MM2S Data Predictor (golden memory read + unaligned barrel-shift prediction)
+  2. MM2S Stream Comparator (byte-for-byte payload, `TKEEP`, `TLAST`)
+  3. S2MM Stream Ingestion (descriptor pairing, early termination, excess beat tracking)
+  4. S2MM Memory Burst Comparator (`WSTRB`-masked write verification + 4KB checks)
+  5. Status & Zero-Leak Sign-Off (`mm2s_queue`, `s2mm_queue`, `exp_axis_queue`, `exp_axi_wr_queue`, and orphan byte counters all verified `== 0` at `check_phase`).
 
 ---
 
-## Module Descriptions
+## 21-Scenario Verification Plan (`run_dir/testlist.f`)
 
-### 1. `axi_dma.v` (Top-Level Master DMA)
-The top-level `axi_dma` module instantiates and connects the independent read (`axi_dma_rd`) and write (`axi_dma_wr`) DMA channels. It bridges AXI4 Memory-Mapped (AXI4 MM) buses and AXI4-Stream (AXIS) interfaces based on incoming descriptor commands.
-
-- **Key Capabilities:**
-  - Full-duplex simultaneous read and write DMA operations.
-  - Configurable descriptor interfaces for specifying transfer source/destination addresses and lengths.
-  - Status feedback interfaces returning transaction tags, byte counts, and error codes.
-  - Global read/write enable and write-abort controls.
-
-### 2. `axi_dma_rd.v` (DMA Read Channel)
-The read channel fetches data from an AXI4 memory-mapped memory address space (`m_axi_ar*` / `m_axi_r*`) and converts it into an AXI4-Stream output (`m_axis_read_data_*`).
-
-- **Features:**
-  - Handles burst splitting across AXI max burst length boundaries (`AXI_MAX_BURST_LEN`).
-  - Supports scatter/gather (`ENABLE_SG`) and unaligned address transfers (`ENABLE_UNALIGNED`).
-  - Generates AXI stream sideband signals (`tlast`, `tkeep`, `tid`, `tdest`, `tuser`).
-  - Reports descriptor completion status and transaction errors (OKAY, EXOKAY, SLVERR, DECERR).
-
-### 3. `axi_dma_wr.v` (DMA Write Channel)
-The write channel receives data from an AXI4-Stream input (`s_axis_write_data_*`) and writes it to a target AXI4 memory-mapped address (`m_axi_aw*` / `m_axi_w*` / `m_axi_b*`).
-
-- **Features:**
-  - Automated write address and length computation per descriptor.
-  - Manages AXI write response channel (`bresp`, `bvalid`, `bready`).
-  - Supports abort control (`write_abort`) for emergency stream clearing.
-  - Returns write status output including total byte length written (`m_axis_write_desc_status_len`).
-
-### 4. `axi_ram.v` (AXI4 Memory Slave)
-A synthesizable single-port/dual-channel AXI4 RAM core suitable for FPGA block RAM (BRAM) or ASIC memory synthesis.
-
-- **Features:**
-  - Independent Read FSM (`READ_STATE_IDLE`, `READ_STATE_BURST`) and Write FSM (`WRITE_STATE_IDLE`, `WRITE_STATE_BURST`, `WRITE_STATE_RESP`).
-  - Byte-wise write strobe support (`s_axi_wstrb`) using conditional byte array writes.
-  - Optional output pipelining register (`PIPELINE_OUTPUT = 1`) for higher clock frequency synthesis.
-  - Automatically calculates memory address depth using `$clog2`.
+| Suite | Count | Covered Scenarios |
+|---|---|---|
+| **MM2S Read** | 6 | `dma_rd_nominal_test`, `dma_rd_multiburst_test`, `dma_rd_4kb_split_test`, `dma_rd_unaligned_test`, `dma_rd_partial_len_test`, `dma_rd_backpressure_test` |
+| **S2MM Write** | 11 | `dma_wr_nominal_test`, `dma_wr_b2b_test`, `dma_wr_multiburst_test`, `dma_wr_4kb_split_test`, `dma_wr_unaligned_test`, `dma_wr_partial_len_test`, `dma_wr_early_term_test`, `dma_wr_excess_data_test`, `dma_wr_skew_test`, `dma_wr_stream_bubble_test`, `dma_wr_backpressure_test` |
+| **Concurrency** | 4 | `dma_conc_nominal_test` (full-duplex), `dma_conc_identical_tag_test` (namespace isolation), `dma_conc_adjacent_addr_test` (4KB decode isolation), `dma_conc_backpressure_test` (opposing stall deadlock immunity) |
+| **SRAM Standalone** | 2 | `sram_base_test`, `axi_sanity_test` |
 
 ---
 
-## Parameter Specifications
+## Coverage Closure & Defect D1 Summary
 
-| Parameter | Default | Units / Type | Description |
+### Cadence IMC Hierarchical Coverage Closure (`axi_dma`)
+
+| Metric | Raw Hit / Total | Waived | Post-Waiver |
 |---|---|---|---|
-| `AXI_DATA_WIDTH` | `32` | bits | Width of the AXI4 data bus (e.g., 32, 64, 128, 256, 512) |
-| `AXI_ADDR_WIDTH` | `16` | bits | Width of the AXI4 address bus |
-| `AXI_STRB_WIDTH` | `(AXI_DATA_WIDTH/8)` | bytes | Width of byte enable strobes |
-| `AXI_ID_WIDTH` | `8` | bits | Width of AXI transaction ID fields |
-| `AXI_MAX_BURST_LEN` | `16` | cycles | Maximum burst length allowed per AXI transfer |
-| `AXIS_DATA_WIDTH` | `AXI_DATA_WIDTH` | bits | Width of AXI-Stream data bus |
-| `LEN_WIDTH` | `20` | bits | Width of DMA length field (max 1MB payload by default) |
-| `TAG_WIDTH` | `8` | bits | Width of descriptor tracking tag |
-| `ENABLE_SG` | `0` | boolean (0/1) | Enable Scatter-Gather multi-descriptor framing |
-| `ENABLE_UNALIGNED` | `0` | boolean (0/1) | Support unaligned memory address starting points |
-| `PIPELINE_OUTPUT` | `0` | boolean (0/1) | (`axi_ram`) Adds pipeline register stage to RAM read output |
+| **Block** | 203 / 227 (89.43%) | 18 | **203 / 209 (97.13%)** |
+| **Expression** | 86 / 96 (89.58%) | 5 | **86 / 91 (94.51%)** |
+| **Toggle** | 1490 / 2333 (63.87%) | 721 | **1490 / 1612 (92.43%)** |
+| **FSM (State+Arc)** | 21 / 21 (100.0%) | 0 | **21 / 21 (100.0%)** |
+| **Code / Overall Avg** | 80.96% / 90.48% | -- | **94.69% / 97.35%** |
+| **Functional (12 CGs)** | 172 / 172 (100.0%) | 0 | **172 / 172 (100.0%)** |
+
+*(6 `SLVERR`/`DECERR` slave-error handler blocks are intentionally left unwaived as future fault-injection work; see `docs/code_coverage_signoff_waivers.md`.)*
+
+### Baseline Defect Resolved (Defect D1)
+Under egress backpressure (`tready = 0`), the baseline `axi_dma_rd.v` asserted `s_valid` completion immediately after `m_axi_rlast` while beats remained trapped in the internal stream pipeline. Fixing `axi_dma_rd.v` to gate completion until internal buffers drain and the final `TLAST`/`TREADY` beat handshakes eliminated the data-corruption hazard.
 
 ---
 
-## Signal Description
+## ASIC Synthesis Results (`asic/reports/`)
 
-### Control & Status
-- `clk`: System Clock input.
-- `rst`: Synchronous active-high reset signal.
-- `read_enable` / `write_enable`: Enables read/write DMA processing.
-- `write_abort`: Immediately halts current write descriptor execution.
+Synthesized in **Cadence Genus 20.11** targeting `tech.lib` (`1.1 V`, `25 °C`, `Tclk = 6.000 ns`, automatic clock-gating):
 
-### Read Descriptor Interface (`s_axis_read_desc_*`)
-- `s_axis_read_desc_addr`: Starting memory address for DMA read.
-- `s_axis_read_desc_len`: Number of bytes to transfer.
-- `s_axis_read_desc_tag`: Identifier tag passed to status output upon completion.
-- `s_axis_read_desc_valid` / `s_axis_read_desc_ready`: Handshake signals.
-
-### Write Descriptor Interface (`s_axis_write_desc_*`)
-- `s_axis_write_desc_addr`: Target memory address for DMA write.
-- `s_axis_write_desc_len`: Maximum bytes to write.
-- `s_axis_write_desc_tag`: Identifier tag for write completion tracking.
-- `s_axis_write_desc_valid` / `s_axis_write_desc_ready`: Handshake signals.
+| Metric | Value | Note |
+|---|---|---|
+| **Target Clock Frequency** | **166.67 MHz** | `Tclk = 6.000 ns` |
+| **Worst / Total Negative Slack** | **+0.836 ns / 0.000 ns** | `+836.1 ps` (13.9% timing margin) |
+| **Maximum Frequency ($F_{\max}$)** | **193.65 MHz** | `Tmin = 5.164 ns` |
+| **Cell Count / Silicon Area** | **30,749 / 54,612 $\mu\text{m}^2$** | **54.61 kGE** |
+| **Dynamic / Leakage / Total Power** | **150.86 / 0.84 / 151.70 mW** | Peak concurrent full-duplex |
+| **DRVs / Unmapped Latches** | **0 / 0** | Clean synchronous netlist |
 
 ---
 
-## Simulation & Verification Guide
+## Quick Start (Cadence Xcelium & Genus)
 
-This RTL suite is written in standard Verilog-2001 and is compatible with major EDA tools and simulators:
+### Run UVM Simulations & Coverage (`run_dir/`)
+```bash
+cd run_dir
 
-- **Icarus Verilog / GTKWave:**
-  ```bash
-  iverilog -g2001 -o dma_tb axi_master_rtl/*.v axi_slave_rtl/*.v
-  vvp dma_tb
-  ```
-- **Xilinx Vivado:**
-  Add `axi_master_rtl/` and `axi_slave_rtl/` directories as Design Sources (`.v`).
-- **Verilator:**
-  ```bash
-  verilator --cc --exe axi_dma.v axi_ram.v
-  ```
+# Check elaboration across all topologies
+make test_dma
+make test_ram
+make test_sys
+
+# Run a single test (with optional SimVision GUI)
+make run_dma TEST=dma_conc_backpressure_test
+make gui_dma TEST=dma_rd_backpressure_test
+
+# Run full 21-test DMA regression, merge coverage, and inspect in IMC
+make regr_all_dma
+make report_cov
+make imc_gui
+```
+
+### Run ASIC Logic Synthesis (`asic/`)
+```bash
+cd asic
+./run_synth.sh
+```
+Reports are generated in `asic/reports/` (`timing.rpt`, `area.rpt`, `power.rpt`, `gates.rpt`, `qor.rpt`, `check_design.rpt`).
 
 ---
 
 ## License
 
-This project is released under the **MIT License**.
+Released under the **MIT License**.

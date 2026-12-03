@@ -24,141 +24,127 @@
 \setlength{\abovecaptionskip}{3pt}
 \setlength{\belowcaptionskip}{2pt}
 
+% Uniform upright subsection headings (no italics/tilted text)
+\makeatletter
+\renewcommand{\subsection}{\@startsection{subsection}{2}{\z@}{1.5ex plus 1.5ex minus 0.5ex}%
+{0.7ex plus 1ex minus 0pt}{\normalfont\normalsize\upshape}}
+\makeatother
+
 \def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
     T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
 
 \begin{document}
 
-\title{A Layered UVM Multi-VIP and Algorithmic Scoreboard Architecture for a Full-Duplex AXI4 DMA Controller}
+\title{Verification and Microarchitectural Audit of a Full-Duplex AXI4 DMA Controller Using UVM}
 
 \author{
-\IEEEauthorblockN{Anonymous Authors}
-\IEEEauthorblockA{Double-Blind Review Submission --- Author Information Omitted}
+\IEEEauthorblockN{Akshansh Chaurasia\IEEEauthorrefmark{1} and Rakesh Palisetty\IEEEauthorrefmark{1}}
+\IEEEauthorblockA{\IEEEauthorrefmark{1}Department of Electrical Engineering, Shiv Nadar University, Greater Noida, India\\
+Email: \{ac198, rakesh.palisetty\}@snu.edu.in}
 }
 
 \maketitle
 
 \begin{abstract}
-Direct Memory Access (DMA) controllers are critical bandwidth and protocol-compliance bottlenecks in heterogeneous SoCs interfacing network engines, edge AI accelerators, and streaming DSPs. Conventional semi-duplex DMAs incur bus turnaround penalties and structural hazards under simultaneous ingress/egress traffic. This paper presents a layered UVM 1800.2 multi-VIP and algorithmic scoreboard architecture used to perform an independent verification audit and IP-hardening closure on a full-duplex AXI4 DMA subsystem, followed by ASIC logic synthesis. The RTL features decoupled Memory-to-Stream (MM2S) and Stream-to-Memory (S2MM) datapaths, dual read FSMs, a 5-state write FSM with a 2-cycle skid FIFO, dynamic unaligned barrel shifters, and ARM AXI4 Rule A3.4.1 4KB boundary clamping. Three reusable VIPs (\texttt{axi\_mm\_pkg}, \texttt{axis\_pkg}, \texttt{dma\_desc\_pkg}) are integrated into a 6-agent environment (\texttt{dma\_subsystem\_env}) with a 5-stage scoreboard enforcing 14 protocol, \texttt{WSTRB}, and zero-leak invariants. A 21-scenario vPlan exercises multi-burst chunking, 4KB splitting, unaligned shifting, fractional tails, early \texttt{TLAST}, excess drain, descriptor-stream skew, and heavy backpressure, augmented by a 4-class orthogonal concurrency suite. A 12-covergroup, 172-bin model (\texttt{dma\_coverage.sv}) achieves \textbf{100.0\% functional coverage (172/172 bins)}, \textbf{100.0\% FSM}, and \textbf{97.13\%} post-waiver block coverage in Cadence Xcelium/IMC while exposing a critical baseline RTL defect: premature status retirement before egress drain. Logic synthesis in Cadence Genus (\texttt{tech.lib}) closes at 166.67~MHz ($T_{\text{clk}} = 6.000\text{ ns}$) with +836.1~ps slack ($F_{\max} = 193.65\text{ MHz}$), $54{,}612\ \mu\text{m}^2$ (54.61~kGE), and 150.86~mW dynamic power.
+Direct Memory Access (DMA) controllers are critical data-movement bridges in heterogeneous SoCs, where semi-duplex designs suffer bus turnaround penalties under simultaneous read and write traffic. This paper presents a UVM 1800.2 multi-VIP and algorithmic scoreboard architecture used to perform an independent verification audit, RTL rectification, and ASIC synthesis of a full-duplex AXI4 DMA controller. The design features decoupled Memory-to-Stream (MM2S) and Stream-to-Memory (S2MM) datapaths, dual read FSMs, a 5-state write FSM with a 2-cycle skid buffer, unaligned barrel shifters, and 4KB boundary clamping. Three reusable VIPs (axi\_mm\_pkg, axis\_pkg, and dma\_desc\_pkg) plug into a 6-agent environment (dma\_subsystem\_env) paired with a 5-stage scoreboard enforcing 14 protocol, write-strobe, and zero-leak checks. Guided by a 21-scenario verification plan including 4 concurrency tests, a 12-covergroup, 172-bin model achieves \textbf{100.0\% functional coverage (172/172 bins)}, \textbf{100.0\% FSM}, and \textbf{97.13\%} post-waiver block coverage in Cadence Xcelium/IMC while uncovering and fixing premature status retirement before stream drain. Logic synthesis in Cadence Genus (tech.lib) closes at 166.67~MHz with +836.1~ps slack ($F_{\max} = 193.65\text{ MHz}$), 54.61~kGE area, and 150.86~mW dynamic power.
 \end{abstract}
 
 \begin{IEEEkeywords}
 AXI4 Protocol, Direct Memory Access (DMA), Full-Duplex Architecture, UVM 1800.2, Verification IP (VIP), Algorithmic Scoreboard, Functional Coverage Closure, Logic Synthesis, Cadence Xcelium, Cadence Genus.
 \end{IEEEkeywords}
 
-\section{Introduction and Motivation}
-Modern heterogeneous SoCs---spanning edge AI inferencing engines, software-defined radios, 5G baseband pipelines, and high-speed NICs---demand sustained, zero-bubble data movement between address-less streaming peripherals and address-mapped system memory (DDR/SRAM) without host CPU intervention. Acting as the protocol-translation bridge between AXI4-Stream fabrics and AXI4 memory-mapped interconnects, conventional DMA controllers encounter four fundamental microarchitectural and verification challenges:
+\section{Introduction}
+Heterogeneous SoCs such as edge AI accelerators, software-defined radios, 5G baseband pipelines, and high-speed network interfaces require sustained, zero-bubble data movement between streaming peripherals and address-mapped system memory without host CPU intervention. Acting as the protocol-translation bridge between AMBA AXI4-Stream fabrics and AXI4 memory-mapped interconnects~[3], [4], Direct Memory Access (DMA) controllers must meet strict throughput and compliance requirements. Monolithic or semi-duplex DMAs sharing internal arbiters or address calculators incur pipeline flushes and bus turnaround bubbles when interleaving Memory-to-Stream (MM2S) and Stream-to-Memory (S2MM) transfers, degrading effective memory bandwidth.
 
-\begin{enumerate}
-    \item \textbf{Semi-Duplex Turnaround Penalties:} Monolithic DMAs sharing internal address calculators, arbiters, or buffer pools incur pipeline flushes and arbitration turnaround bubbles when interleaving MM2S and S2MM traffic, severely degrading effective memory bandwidth.
-    \item \textbf{Unaligned Byte-Lane \& Strobing Hazards:} Arbitrary source/destination byte offsets require dynamic combinational barrel shifting and prefix/suffix \texttt{WSTRB}/\texttt{TKEEP} masking so adjacent memory words remain immune to byte-lane aliasing.
-    \item \textbf{ARM AXI4 4KB Boundary Constraints:} Section A3.4.1 of the AMBA AXI4 specification prohibits bursts from crossing 4KB physical page boundaries, requiring real-time combinational clamping and burst fragmentation to prevent slave address-wrap or interconnect decode errors (\texttt{SLVERR}/\texttt{DECERR}).
-    \item \textbf{Concurrent Subsystem Verification Complexity:} Although AXI4 read (\texttt{AR}/\texttt{R}) and write (\texttt{AW}/\texttt{W}/\texttt{B}) channels are logically decoupled, they converge upon shared physical crossbar ports. Asymmetric flow-control conditions---memory write throttling concurrent with stream sink stalls---induce subtle pipeline drain hazards, descriptor-to-stream temporal skew, and deadlock risks that directed unit tests fail to expose.
-\end{enumerate}
+In addition to high throughput, AXI4 DMA engines must handle unaligned source and destination byte offsets in real time using combinational barrel shifting and prefix/suffix write-strobe (WSTRB) and stream-keep (TKEEP) masking so adjacent memory words remain uncorrupted. ARM AXI4 Rule A3.4.1 also prohibits bursts from crossing 4KB physical page boundaries, requiring cycle-accurate combinational clamping and burst splitting to prevent slave address-wrap or interconnect decode errors (SLVERR/DECERR)~[3]. Although commercial soft-IP cores~[2] and recent UVM or ASIC DMA studies~[1], [10]--[13] address subsets of DMA design and verification, verifying decoupled full-duplex engines under asymmetric backpressure (when memory write throttling occurs concurrently with egress stream sink stalls) exposes pipeline drain hazards, descriptor-to-stream temporal skew, and deadlock risks that conventional directed tests miss.
 
-\subsection{Primary Contributions}
-\begin{itemize}
-    \item \textbf{Decoupled Full-Duplex Architecture:} Independent MM2S (\texttt{axi\_dma\_rd.v}) and S2MM (\texttt{axi\_dma\_wr.v}) datapaths with dual read FSMs, a 5-state write FSM, a 2-cycle skid FIFO, dynamic barrel shifters, and hardware 4KB boundary clamping.
-    \item \textbf{Reusable Multi-VIP Infrastructure:} Three standalone IEEE 1800.2 VIPs (\texttt{axi\_mm\_pkg}, \texttt{axis\_pkg}, \texttt{dma\_desc\_pkg}) supporting active/passive modes, reactive memory emulation, and constrained-random protocol shaping.
-    \item \textbf{Layered Environment \& 5-Stage Scoreboard:} A 6-agent topology (\texttt{dma\_subsystem\_env}) supporting standalone and RTL-memory loopback modes, paired with a 14-checker algorithmic scoreboard enforcing \texttt{WSTRB} reconstruction and phase-end zero-leak invariants.
-    \item \textbf{21-Scenario vPlan \& Orthogonal Concurrency:} Systematic feature closure across 6 MM2S, 11 S2MM, and 4 orthogonal concurrency tests, exposing and rectifying a silicon-critical premature status retirement hazard (Defect D1).
-    \item \textbf{Metric-Driven Closure \& Synthesis:} A 12-covergroup model in Cadence Xcelium/IMC and timing-closed synthesis in Cadence Genus (166.67~MHz, +836.1~ps slack, 54.61~kGE), partitioned across dual open-source repositories (\texttt{axi4\_rtl} and \texttt{axi4\_vip}).
-\end{itemize}
+This paper presents an IEEE 1800.2 Universal Verification Methodology (UVM)~[5] verification audit, RTL defect rectification, and ASIC logic synthesis of a full-duplex AXI4 DMA controller (axi\_dma). Three modular Verification IP (VIP) packages (axi\_mm\_pkg, axis\_pkg, and dma\_desc\_pkg) are integrated into a 6-agent dual-topology environment (dma\_subsystem\_env) paired with an autonomous 5-stage algorithmic scoreboard enforcing 14 protocol, byte-enable, and phase-end zero-leak invariants. Guided by a 21-scenario verification plan (6 MM2S, 11 S2MM, and 4 orthogonal concurrency tests), the regression suite achieves 100.0\% functional coverage (172/172 bins across 12 covergroups), 100.0\% FSM coverage (21/21), and 97.13\% post-waiver block coverage in Cadence Xcelium/IMC~[9], while exposing and rectifying a premature status-retirement hazard in the baseline read engine. Logic synthesis in Cadence Genus~[8] (tech.lib) closes timing at 166.67~MHz with +836.1~ps setup slack ($F_{\max} = 193.65$~MHz), 54.61~kGE area, and 150.86~mW dynamic power. The remainder of this paper is organized as follows: Section~II reviews related work, Section~III details the DMA microarchitecture, Section~IV describes the VIP packages, Section~V presents the UVM environment and scoreboard, Section~VI outlines the vPlan scenarios, Section~VII analyzes coverage closure and the resolved RTL defect, Section~VIII reports synthesis and comparative evaluation, and Sections~IX--X conclude the paper.
+
+\section{Related Work}
+Prior work has explored UVM-based verification platforms for DMA controllers. Anjali and Anita~[1] proposed an AXI-based DMA memory-system testbench using a UVM harness technique with port coercion, while Wang et~al.~[10] constructed a UVM DMA verification platform with dedicated agents, drivers, monitors, and sequencers to check AXI handshaking and basic transfer modes. Elsaid et~al.~[11] further demonstrated how structured dynamic simulation methodologies complement formal checks to close verification gaps in complex SoC blocks. However, those verification environments primarily focus on nominal register-configured transfers or half-duplex test sequences rather than sustained full-duplex operation under simultaneous asymmetric backpressure.
+
+On the implementation side, Gabriel et~al.~[12] designed a memory-mapped DMA controller targeting an ASIC synthesis flow with standard register-controlled IDLE, TRANSFER, and COMPLETE states, and Kumari et~al.~[13] verified a secure-access AXI4 DMA controller using directed test cases and a scoreboard to prevent time-of-check to time-of-use hazards. Commercial soft-IP cores such as AMD/Xilinx AXI DMA~[2] also provide scatter-gather and direct-mode streaming bridges, though their internal regression suites are proprietary. In contrast to these works, our study combines modular reusable VIPs, a 5-stage algorithmic scoreboard with zero-leak invariants, hierarchical metric-driven coverage closure, and ASIC standard-cell synthesis on an open-source full-duplex AXI4 DMA core, uncovering a subtle stream-drain status-retirement defect that standard directed tests fail to catch.
 
 \section{AXI4 DMA Subsystem Microarchitecture}
-To evaluate the verification architecture on realistic hardware, an open-source full-duplex AXI4 DMA controller (\texttt{axi\_dma.v}) served as the baseline DUT for an independent verification audit. The controller bridges a 32-bit AXI4 Memory-Mapped master interface with independent 32-bit ingress and egress AXI4-Stream ports (Fig.~\ref{fig:dma_arch}).
+To evaluate the verification architecture on realistic hardware, an open-source full-duplex AXI4 DMA controller (axi\_dma.v) served as the baseline DUT for an independent verification audit. The controller bridges a 32-bit AXI4 Memory-Mapped master interface with independent 32-bit ingress and egress AXI4-Stream ports (Fig.~\ref{fig:dma_arch}).
 
 \begin{figure}[t]
     \centering
     \includegraphics[width=\linewidth]{figures/fig1_dma_microarchitecture.png}
-    \caption{Top-Level Full-Duplex AXI4 DMA Subsystem Microarchitecture illustrating decoupled MM2S and S2MM datapaths, state machines, unaligned barrel shifters, 2-cycle write skid buffer, and shared AXI4 memory interface.}
+    \caption{Top-level full-duplex AXI4 DMA subsystem microarchitecture.}
     \label{fig:dma_arch}
 \end{figure}
 
-\subsection{MM2S Read Engine (\mbox{\texttt{axi\_dma\_rd.v}})}
-The MM2S engine offloads memory blocks into a continuous AXI4-Stream (\texttt{m\_axis\_*}) using \textbf{two concurrent, loosely coupled FSMs} to decouple address issuance from data formatting:
+\subsection{MM2S Read Engine (axi\_dma\_rd.v)}
+The MM2S engine reads blocks from system memory and formats them into a continuous egress stream. To keep memory requests flowing while data is being aligned, it uses two loosely coupled finite state machines (FSMs):
 \begin{itemize}
-    \item \textbf{Read Command FSM (\texttt{CMD\_IDLE}, \texttt{CMD\_ADDR}, \texttt{CMD\_WAIT}):} Upon descriptor handshake (\texttt{desc\_valid \&\& desc\_ready}), computes the clamped beat count:
+    \item Read Command FSM: Accepts a read descriptor (start address and byte count), splits the request into bursts of at most 16 beats (or fewer when approaching a 4KB page boundary), and issues read-address requests until all bytes are requested:
     \begin{equation}
-        \text{burst\_len} = \min\left(16,\ \lceil \text{bytes\_remaining} / 4 \rceil,\ \text{clamp\_beats}\right)
+        \text{burst\_len} = \min\left(16,\ \lceil \text{bytes\_remaining} / 4 \rceil,\ \text{clamp\_beats}\right).
     \end{equation}
-    driving \texttt{ARADDR} and \texttt{ARLEN = burst\_len - 1}, and looping until the descriptor byte count is exhausted.
-    \item \textbf{Read Data FSM (\texttt{DATA\_IDLE}, \texttt{DATA\_BURST}):} Routes incoming \texttt{RDATA} beats through a combinational barrel shifter parameterized by \texttt{src\_addr[1:0]}, discarding unaligned prefix bytes and packing continuous words onto \texttt{m\_axis\_tdata}. Full words assert \texttt{TKEEP = 4'b1111}, while the terminal beat asserts \texttt{m\_axis\_tlast} with fractional mask $\text{TKEEP}_{\text{final}} = (1 \ll \text{final\_bytes}) - 1$.
+    \item Read Data FSM: Passes incoming 32-bit memory words through a combinational barrel shifter controlled by the lower two bits of the source address. This discards unused leading bytes on unaligned starts, packs valid bytes into continuous 32-bit stream words, marks valid bytes via byte-enable flags (TKEEP), and flags the final beat (TLAST).
 \end{itemize}
 
-\subsection{S2MM Write Engine (\mbox{\texttt{axi\_dma\_wr.v}})}
-The S2MM engine ingests \texttt{s\_axis\_*} packets and commits them to AXI4 memory via a \textbf{5-state Write FSM} (\texttt{STATE\_IDLE}, \texttt{STATE\_ADDR}, \texttt{STATE\_WRITE}, \texttt{STATE\_RESP}, \texttt{STATE\_DONE}):
+\subsection{S2MM Write Engine (axi\_dma\_wr.v)}
+The S2MM engine receives incoming stream packets and writes them to memory using a 5-state Write FSM (idle, address, write, response, and done):
 \begin{itemize}
-    \item \textbf{2-Cycle Skid Buffer FIFO (\texttt{skid\_reg0}, \texttt{skid\_reg1}):} Because AXI4-Stream forbids retracting \texttt{TVALID} once asserted, downstream memory stalls (\texttt{WREADY = 0}) are absorbed into two skid registers before deasserting \texttt{s\_axis\_tready}, ensuring lossless backpressure propagation.
-    \item \textbf{Dynamic \texttt{WSTRB} Synthesis:} Combinational lane-enable logic masks unaligned head bytes ($\text{WSTRB}_0 = 4'\text{b1111} \ll \text{dst\_addr}[1:0]$), drives \texttt{4'b1111} on intermediate beats, and applies tail masking $\text{WSTRB}_{\text{final}} = \text{WSTRB}_i \ \& \ ((1 \ll \text{tail\_bytes}) - 1)$ on the terminal beat.
-    \item \textbf{Early \texttt{TLAST} \& Excess Drain:} Premature \texttt{s\_axis\_tlast} triggers burst truncation (zero-strobe padding \texttt{WSTRB = 4'b0000} to satisfy fixed \texttt{AWLEN} commitments) and updates \texttt{status\_len}, whereas excess stream beats beyond \texttt{buffer\_len} are drained cleanly without bus hang.
+    \item Two-Cycle Skid Buffer: Because the AXI4-Stream protocol forbids withdrawing valid data once presented, downstream memory stalls are absorbed into a two-stage register buffer before pausing the upstream stream source, preventing dropped beats.
+    \item Dynamic Byte Masking: Combinational write-strobe logic (WSTRB) enables only the target byte lanes on the first beat of an unaligned transfer, enables all four lanes on middle beats, and masks unused trailing bytes on the final beat so neighboring memory words are never overwritten.
+    \item Early Termination and Excess Drain: If the incoming stream ends before the programmed byte count, the engine pads remaining committed beats with zero write strobes and reports the actual byte count transferred. Conversely, extra stream beats beyond the descriptor length are drained cleanly without stalling the bus.
 \end{itemize}
 
-\subsection{Hardware 4KB Page Boundary Clamp Arithmetic}
-Conforming to ARM AXI4 Section A3.4.1, combinational clamp logic in both engines prevents bursts from crossing 4KB (\texttt{12'hFFF}) boundaries:
+\subsection{Hardware 4KB Page Boundary Clamping}
+To comply with ARM AXI4 Rule A3.4.1 (which forbids any burst from crossing a 4KB memory page), both engines calculate the remaining bytes to the next page boundary ($B_{\text{pg}} = 4096 - \text{addr}[11:0]$) and cap each burst length accordingly:
 \begin{equation}
-    B_{\text{pg}} = 13'\text{h1000} - \text{addr}[11:0]
+    \text{AxLEN} = \min\left(16,\ \lceil \text{rem\_len} / 4 \rceil,\ \lceil B_{\text{pg}} / 4 \rceil\right) - 1.
 \end{equation}
-\begin{equation}
-    \text{AxLEN} = \min\left(16,\ \lceil \text{rem\_len} / 4 \rceil,\ \lceil B_{\text{pg}} / 4 \rceil\right) - 1
-\end{equation}
-Transfers spanning a page edge are deterministically fragmented into a clamped leading burst ending at \texttt{0x000} and a subsequent burst starting at the new page boundary.
+Any transfer crossing a 4KB edge is automatically split into one burst ending at the page boundary and a second starting on the next page.
 
 \section{Reusable Verification IP (VIP) Development}
-Three modular, IEEE 1800.2-compliant VIP packages were engineered from first principles (Fig.~\ref{fig:vip_arch}).
+To test the DMA thoroughly without writing ad-hoc testbenches for every scenario, three reusable Verification IP (VIP) components were built in SystemVerilog using UVM (Fig.~\ref{fig:vip_arch}). Each VIP acts as a modular, protocol-aware partner that generates legal randomized traffic, injects realistic stalls, and monitors bus pins for rule violations.
 
 \begin{figure}[t]
     \centering
     \includegraphics[width=\linewidth]{figures/fig2_vip_architecture.png}
-    \caption{Modular IEEE 1800.2-Compliant Reusable Verification IP (VIP) Architecture showing internal agent structure, reactive driver mechanisms, monitors, and analysis exports across AXI-MM, AXI-Stream, and DMA Descriptor packages.}
+    \caption{Modular IEEE 1800.2 reusable Verification IP (VIP) architecture.}
     \label{fig:vip_arch}
 \end{figure}
 
-\subsection{AXI4 Memory-Mapped VIP (\texttt{axi\_mm\_pkg})}
-\begin{itemize}
-    \item \textbf{Protocol-Constrained Transactions (\texttt{axi\_seq\_item}):} Models 5-channel AXI4 bursts ($W_D = 32$, $W_A = 16$, $W_{ID} = 8$) with dynamically sized \texttt{data[]}, \texttt{strb[]}, and \texttt{data\_delay[]} arrays of length $(\text{len} + 1)$ and $\text{size} = 2$ (4~B/beat). Constraints enforce ARM Rule A3.4.1 non-crossing ($(\text{addr} \bmod 4096) + ((\text{len}+1)\cdot 2^{\text{size}}) \le 4096$), legal \texttt{WRAP} lengths ($\text{len} \in \{1, 3, 7, 15\}$), and configurable wait-state injection (\texttt{addr\_delay}, $\text{data\_delay}[i] \in [0:3]$).
-    \item \textbf{Reactive Memory Slave \& Master Driver:} Configurable via \texttt{axi\_agent\_config}. In Reactive Slave mode, it queues \texttt{ARVALID}/\texttt{AWVALID} requests (\texttt{ar\_fifo}, \texttt{aw\_fifo}), services reads from a sparse associative memory array ($32'\text{hA000\_0000} \mid ((\text{addr} + 4i) \ \& \ 16'\text{hFFFF})$) with \texttt{ARREADY} throttling and exact \texttt{RLAST} framing, and commits \texttt{WSTRB}-masked writes before returning \texttt{BRESP = OKAY}.
-    \item \textbf{Passive Monitors (\texttt{axi\_rd\_monitor}, \texttt{axi\_wr\_monitor}):} Reconstruct burst-level transactions from pin activity, asserting ARM Rule A3.2.1 payload stability (\texttt{VALID} until \texttt{READY}), \texttt{RLAST}/\texttt{WLAST} beat-index alignment, and 4KB compliance before broadcasting over \texttt{uvm\_analysis\_port}.
-\end{itemize}
+\subsection{AXI4 Memory-Mapped VIP (axi\_mm\_pkg)}
+This VIP emulates the system memory interconnect. Its transaction model constrains randomized bursts to legal 4KB page boundaries and configurable wait states. In reactive slave mode, it queues incoming read and write requests, returns deterministic data from a sparse memory model with controllable handshake delays, and commits byte-masked writes. Passive monitors on the read and write channels verify handshake stability, last-beat framing, and 4KB compliance before forwarding observed transactions to the scoreboard.
 
-\subsection{AXI4-Stream VIP (\texttt{axis\_pkg})}
-\begin{itemize}
-    \item \textbf{Continuous-Stream Constraints (\texttt{axis\_seq\_item}):} Dynamic packet sizing $\text{data.size}() \in [1:256]$ beats. Enforces ARM AMBA 4 Section 2.4.1 continuous byte framing ($\text{keep}[i] = 4'\text{b1111}$ for intermediate beats; $\text{keep}[\text{last}] \in \{4'\text{b0001}, 4'\text{b0011}, 4'\text{b0111}, 4'\text{b1111}\}$ without internal holes) and randomized inter-beat bubbles (\texttt{soft delay[i] inside \{[0:5]\}}).
-    \item \textbf{Producer/Consumer UVCs:} \texttt{axis\_wr\_driver} injects fractional-tail, bubble-stressed, or full-keep (\texttt{force\_full\_last\_keep}) ingress streams; \texttt{axis\_rd\_driver} operates in either line-rate (\texttt{TREADY = 1}) or reactive backpressure/freeze mode ($\text{ready\_delay} \in [0:5]$ plus sustained 20-cycle freeze barriers), which directly exposed Defect D1. \texttt{axis\_monitor} audits \texttt{TLAST} framing and bubble telemetry.
-\end{itemize}
+\subsection{AXI4-Stream VIP (axis\_pkg)}
+This VIP emulates the streaming peripherals connected to the DMA. It generates variable-length packets (1 to 256 beats) with legal contiguous byte-enable masks and randomized idle cycles between beats. On the egress side, the stream consumer can run either at full line rate or with reactive backpressure and multi-cycle freeze stalls, which proved essential for exposing the status-retirement bug in the baseline DMA.
 
-\subsection{DMA Descriptor VIP (\texttt{dma\_desc\_pkg})}
-\begin{itemize}
-    \item \textbf{Shaped Stimulus (\texttt{dma\_desc\_seq\_item}):} Combines tri-modal transfer length weighting ($[1:64\text{ B}]: 50\%$, $[65:512\text{ B}]: 35\%$, $[513:4096\text{ B}]: 15\%$), uniform 25\% byte-offset distribution across \texttt{addr[1:0]}, collision-free in-flight \texttt{tag} allocation, and full 8-code hardware status taxonomy (\texttt{DMA\_ERR\_NONE}, \texttt{SLVERR}, \texttt{DECERR}, etc.).
-    \item \textbf{Driver \& Tag Telemetry:} Tracks active descriptors in \texttt{pending\_cmds[tag]}, measures cycle-accurate completion latency upon \texttt{desc\_status\_valid}, and exports both command and status events to the scoreboard.
-\end{itemize}
+\subsection{DMA Descriptor VIP (dma\_desc\_pkg)}
+This VIP drives transfer commands (address, byte length, and unique tag) to the DMA and monitors completion status reports. To cover small control packets, medium transfers, and multi-burst blocks, randomized descriptor lengths follow a tri-modal distribution (50\% within 1--64~B, 35\% within 65--512~B, and 15\% within 513--4096~B) with uniform coverage across all four byte-offset alignments.
 
 \section{Integrated UVM Environment and Algorithmic Scoreboard}
-The three VIP packages integrate into a 6-agent subsystem environment (\texttt{dma\_subsystem\_env}, Fig.~\ref{fig:uvm_env}) supporting two build-time topologies: \textbf{DMA Standalone (\texttt{+define+DMA\_STANDALONE})} using active reactive AXI-MM slave VIPs, and \textbf{Subsystem Loopback (\texttt{+define+SUBSYSTEM})} connecting to an RTL multi-port SRAM (\texttt{axi\_ram.v}) with AXI-MM agents switched to passive monitoring.
+The three VIPs plug into a six-agent verification environment (Fig.~\ref{fig:uvm_env}) that supports two configurations: a standalone mode with an active VIP memory model for controlled delay and fault testing, and a subsystem loopback mode connected to an actual RTL SRAM module (axi\_ram.v) with memory-bus agents switched to passive monitoring.
 
 \begin{figure}[t]
     \centering
     \includegraphics[width=\linewidth]{figures/fig3_uvm_env_topology.png}
-    \caption{Integrated 6-Agent UVM Subsystem Verification Topology (\texttt{dma\_subsystem\_env}) detailing virtual sequencer coordination, reactive agents, memory subsystem model, and TLM analysis broadcasts to the autonomous scoreboard and coverage model.}
+    \caption{Integrated six-agent UVM subsystem verification topology (dma\_subsystem\_env).}
     \label{fig:uvm_env}
 \end{figure}
 
-\subsection{Autonomous 5-Stage Algorithmic Scoreboard (\texttt{dma\_scoreboard.sv})}
-As illustrated in Fig.~\ref{fig:scoreboard}, the scoreboard executes \textbf{14 autonomous checkers} across decoupled MM2S and S2MM pipelines:
+\subsection{Autonomous 5-Stage Algorithmic Scoreboard (dma\_scoreboard.sv)}
+Rather than relying on manual golden-output files, an autonomous scoreboard (Fig.~\ref{fig:scoreboard}) computes expected results on the fly and enforces 14 protocol and data-integrity checks across five stages:
 
 \begin{figure}[t]
     \centering
     \includegraphics[width=\linewidth]{figures/fig4_scoreboard_architecture.png}
-    \caption{5-Stage Autonomous Algorithmic Scoreboard Architecture illustrating descriptor tracking, algorithmic reference datapath prediction, expected queues, real-time in-flight protocol checkers (including the Defect D1 status drain barrier), and phase zero-leak sign-off.}
+    \caption{Five-stage autonomous algorithmic scoreboard architecture.}
     \label{fig:scoreboard}
 \end{figure}
 
 \begin{enumerate}
-    \item \textbf{MM2S Data Predictor:} Intercepts \texttt{desc\_rd\_export}, queries the golden sparse memory range $[\text{src\_addr} : \text{src\_addr} + \text{len} - 1]$, applies the reference barrel-shifter alignment transform, and populates \texttt{exp\_axis\_queue}.
-    \item \textbf{MM2S Stream Comparator (\texttt{compare\_mm2s\_data}):} Audits actual \texttt{axis\_rd\_export} beats byte-for-byte (\texttt{SCB\_MM2S\_DATA\_MATCH}), verifying intermediate \texttt{TKEEP = 4'b1111}, terminal \texttt{TLAST}, and tail \texttt{TKEEP}.
-    \item \textbf{S2MM Stream Ingestion \& Binding:} Binds \texttt{axis\_wr\_export} packets to active \texttt{s2mm\_queue} descriptors, latching \texttt{is\_early\_termination} or \texttt{is\_excess\_data} flags for asymmetric stream-vs-descriptor lengths.
-    \item \textbf{S2MM Memory Burst Comparator (\texttt{compare\_s2mm\_data}):} Validates \texttt{axi\_wr\_export} bursts against bound payloads, masking inactive lanes (\texttt{WSTRB[i] = 0}), auditing \texttt{AWADDR} progression, and checking \texttt{WLAST} alignment.
-    \item \textbf{Status Retirement \& Zero-Leak Sign-Off:} \texttt{check\_rd\_status()} and \texttt{check\_wr\_status()} enforce tag matching, exact \texttt{bytes\_transferred}, and drain-barrier ordering. In \texttt{check\_phase}, the scoreboard asserts zero residual state:
+    \item MM2S Data Predictor: Captures each read command, fetches the corresponding bytes from a golden reference memory, applies the expected unaligned byte shift, and queues the predicted stream beats.
+    \item MM2S Stream Comparator: Compares every outgoing stream beat byte-for-byte against the predicted queue, checking byte-enable masks and end-of-packet framing.
+    \item S2MM Stream Ingestion: Pairs each incoming stream packet with its active write descriptor, recording whether the stream ended early or carried excess bytes.
+    \item S2MM Memory Burst Comparator: Verifies every memory write burst against the paired stream payload, ignoring unenabled byte lanes while checking address progression and last-beat flags.
+    \item Status and Zero-Leak Sign-Off: Verifies that each completion report matches the issued tag, transferred byte count, and drain-order rules, and checks at simulation end that all internal queues and orphan byte counters are empty:
     \begin{align}
         \text{mm2s\_queue.size()} &= \text{s2mm\_queue.size()} = 0, \\
         \text{exp\_axis\_queue.size()} &= \text{exp\_axi\_wr\_queue.size()} = 0, \\
@@ -167,101 +153,76 @@ As illustrated in Fig.~\ref{fig:scoreboard}, the scoreboard executes \textbf{14 
 \end{enumerate}
 
 \section{Verification Plan (vPlan) and 21-Scenario Test Suite}
-A structured 21-scenario vPlan (Fig.~\ref{fig:vplan}) partitions verification across MM2S, S2MM, and orthogonal concurrency regimes.
+A 21-scenario verification plan (Fig.~\ref{fig:vplan}) systematically exercises read, write, and concurrent full-duplex operation.
 
 \begin{figure}[t]
     \centering
     \includegraphics[width=\linewidth]{figures/fig5_vplan_hierarchy.png}
-    \caption{Complete 21-Scenario Verification Plan Test Suite Hierarchy categorizing all feature verification scenarios across MM2S Read (6 tests), S2MM Write (11 tests), and Concurrency (4 tests) suites.}
+    \caption{Twenty-one-scenario verification plan (vPlan) test suite hierarchy.}
     \label{fig:vplan}
 \end{figure}
 
 \subsection{MM2S Read Feature Suite (6 Scenarios)}
-\begin{itemize}
-    \item \textbf{Baseline \& Multi-Burst (\texttt{dma\_rd\_nominal\_test}, \texttt{dma\_rd\_multiburst\_test}):} Validates single 16-beat bursts (\texttt{0x1000}, 64~B), 4-burst chunking (\texttt{0x1000}, 256~B, \texttt{TLAST} on beat~64), and disjoint 4~B transfers across distinct address windows (\texttt{0x801C}, \texttt{0x4004}, \texttt{0x1000}).
-    \item \textbf{4KB Boundary \& Alignment (\texttt{dma\_rd\_4kb\_split\_test}, \texttt{dma\_rd\_unaligned\_test}, \texttt{dma\_rd\_partial\_len\_test}):} Proves ARM A3.4.1 clamping at \texttt{0x0FE0} (64~B and 128~B split cleanly across \texttt{0x1000}), validates barrel shifting across 6 unaligned sub-iterations (\texttt{+1/+2/+3}~B offsets at \texttt{0x1001}--\texttt{0x1003} for 13--15~B and \texttt{0x2001}--\texttt{0x2003} for 253--255~B), and checks fractional \texttt{TKEEP} (\texttt{4'b0001}, \texttt{4'b0011}, \texttt{4'b0111}) for 13--15~B transfers.
-    \item \textbf{Sink Backpressure (\texttt{dma\_rd\_backpressure\_test}):} Injects randomized 1--5 cycle and sustained 4-cycle \texttt{m\_axis\_tready} stalls across 64--128~B transfers (\texttt{0x1000}--\texttt{0x4000}), stressing the half-full read FIFO freeze and exposing Defect D1.
-\end{itemize}
+Six read tests validate baseline 64~B transfers, multi-burst 256~B chunking and disjoint 4~B address decoding, 4KB page splitting across boundary edges, unaligned byte shifting across all offset alignments (13--255~B), fractional tail masking (1--3 residual bytes), and sustained stream-sink backpressure across 64--128~B transfers.
 
 \subsection{S2MM Write Feature Suite (11 Scenarios)}
-\begin{itemize}
-    \item \textbf{Baseline, B2B \& Multi-Burst (\texttt{dma\_wr\_nominal\_test}, \texttt{dma\_wr\_b2b\_test}, \texttt{dma\_wr\_multiburst\_test}):} Validates single 64~B bursts (\texttt{0x2000}), zero-idle \texttt{STATE\_DONE}$\rightarrow$\texttt{STATE\_ADDR} pipelining plus 32-descriptor \texttt{BVALID} stall credit saturation, and 256~B plus disjoint 4~B multi-burst writes (\texttt{0x801C}, \texttt{0x6004}, \texttt{0x1000}).
-    \item \textbf{4KB Split, Unaligned \& Partial (\texttt{dma\_wr\_4kb\_split\_test}, \texttt{dma\_wr\_unaligned\_test}, \texttt{dma\_wr\_partial\_len\_test}):} Confirms clamping at \texttt{0x2FE0} across \texttt{0x3000} (64~B and 128~B), validates \texttt{WSTRB} head/tail masking across \texttt{+1/+2/+3}~B offsets (16~B at \texttt{0x2001}--\texttt{0x2003}; 128~B and early-flush at \texttt{0x3001}--\texttt{0x3003}), and checks fractional tails across 1--15~B transfers.
-    \item \textbf{Stream Corner Cases (\texttt{dma\_wr\_early\_term\_test}, \texttt{dma\_wr\_excess\_data\_test}, \texttt{dma\_wr\_skew\_test}):} Exercises early \texttt{TLAST} burst truncation (single- and multi-burst under backpressure) with \texttt{4'b0000} padding, excess draining (80~B into 64~B and 16~B into 1/8~B buffers), and $\pm 50$-cycle descriptor/stream skew.
-    \item \textbf{Flow Control \& Skid Saturation (\texttt{dma\_wr\_stream\_bubble\_test}, \texttt{dma\_wr\_backpressure\_test}):} Validates \texttt{TVALID = 0} idle bubbles (1--3 cycles) and 30-cycle \texttt{WREADY} plus 22-cycle \texttt{AWREADY} stall absorption without deadlock.
-\end{itemize}
+Eleven write tests cover nominal 64~B bursts, back-to-back descriptor pipelining and 32-burst write-response credit saturation, multi-burst 256~B and disjoint 4~B writes, single- and multi-burst 4KB page splitting, unaligned head/tail byte masking, fractional 1--15~B transfers, premature stream termination (including under backpressure), excess stream draining, $\pm 50$-cycle skew between descriptors and stream data, idle stream bubbles, and heavy memory backpressure (up to 30-cycle write-ready stalls).
 
 \subsection{Orthogonal Concurrency Suite (4 Scenarios)}
-To avoid redundant Cartesian explosion while stressing shared physical boundaries, four orthogonal concurrency tests launch simultaneous MM2S and S2MM transfers via \texttt{fork ... join}:
-\begin{enumerate}
-    \item \textbf{\texttt{dma\_conc\_nominal\_test} (\texttt{CONC\_01}):} Wire-speed full-duplex baseline (\texttt{0x1000} read, \texttt{0x2000} write, 64~B each).
-    \item \textbf{\texttt{dma\_conc\_identical\_tag\_test} (\texttt{CONC\_02}):} Concurrent \texttt{tag = 8'hA5} on both engines, proving namespace isolation without status aliasing.
-    \item \textbf{\texttt{dma\_conc\_adjacent\_addr\_test} (\texttt{CONC\_03}):} Contiguous non-overlapping buffers within the same 4KB page (\texttt{0x1000}--\texttt{0x103F} read vs.\ \texttt{0x1040}--\texttt{0x107F} write), verifying decode isolation.
-    \item \textbf{\texttt{dma\_conc\_backpressure\_test} (\texttt{CONC\_04}):} Asymmetric cross-backpressure (S2MM memory \texttt{AWREADY}/\texttt{WREADY}/\texttt{BVALID} stalls concurrent with MM2S stream \texttt{TREADY} jitter), proving deadlock immunity and generating worst-case switching activity for power analysis.
-\end{enumerate}
+Testing every combination of read and write parameters together creates an impractical state-space explosion. Because the read and write engines have independent datapaths, four targeted concurrency tests isolate the points where both engines interact simultaneously: wire-speed full-duplex transfer (CONC\_01), identical command tags on both engines to prove namespace isolation (CONC\_02), adjacent non-overlapping buffers in the same 4KB page to verify address-decode isolation (CONC\_03), and opposing cross-channel backpressure to prove deadlock immunity (CONC\_04).
 
 \section{Coverage Model, Closure Framework, and Defect D1 Post-Mortem}
 
-\subsection{Tiered Functional Coverage Model (\texttt{dma\_coverage.sv})}
-A 12-covergroup, \textbf{172-bin} model in \texttt{dma\_coverage.sv} tracks protocol invariants across four tiers:
-\begin{itemize}
-    \item \textbf{Tier 1 (Descriptors, 61 bins):} \texttt{cg\_dma\_rd\_desc}, \texttt{cg\_dma\_rd\_desc\_status}, \texttt{cg\_dma\_wr\_desc}, and \texttt{cg\_dma\_wr\_desc\_status} partition alignment, 4KB proximity, transfer lengths, and early/excess outcomes.
-    \item \textbf{Tier 2 (Streams, 23 bins):} \texttt{cg\_axis\_rd\_stream} (15) and \texttt{cg\_axis\_wr\_stream} (8) cover packet lengths, \texttt{TKEEP} masks, bubbles, and deep \texttt{TREADY} stall crosses (\texttt{fifo\_half\_full\_freeze}).
-    \item \textbf{Tier 3 (AXI4 Masters, 80 bins):} \texttt{cg\_dma\_axi\_ar\_master} (26), \texttt{r\_master} (5), \texttt{aw\_master} (27), \texttt{w\_master} (21), and \texttt{b\_master} (1) verify \texttt{AxLEN}, \texttt{WSTRB}, \texttt{LAST}, and \texttt{AW}/\texttt{W} deep stalls.
-    \item \textbf{Tier 4 (Concurrency, 8 bins):} \texttt{cg\_dma\_concurrency} captures the four \texttt{CONC\_01}--\texttt{04} invariants across active window, tag namespace, page locality, cross-backpressure, and fault isolation.
-\end{itemize}
+\subsection{Tiered Functional Coverage Model (dma\_coverage.sv)}
+A 12-covergroup, 172-bin functional coverage model tracks protocol and corner-case coverage across four tiers: descriptor configurations and completion outcomes (61 bins), stream packet lengths, masks, and stall durations (23 bins), AXI4 burst lengths, strobes, and wait states (80 bins), and full-duplex concurrency invariants (8 bins).
 
-\subsection{Metric-Driven Coverage Closure \& Waiver Sign-Off}
-Cadence IMC collates structural and functional coverage across the 21-test regression (Table~\ref{tab:cov_framework}), closing at \textbf{100.0\% functional coverage (172/172 bins)} and \textbf{100.0\% FSM coverage (21/21)}. Coverpoints partition explicit RTL boundaries (\texttt{addr[1:0]}, 4KB proximity, burst length, \texttt{WSTRB}) rather than auto-bins; hardware-coupled crosses (\texttt{cross\_wr\_align\_x\_len}, \texttt{cross\_wr\_page\_x\_len}) exposed an \texttt{expected\_next\_awaddr} scoreboard bug during closure, while protocol traps stay armed as \texttt{illegal\_bins}. Structural waivers exclude only parameter-dead branches (\texttt{ENABLE\_UNALIGNED=1}, tied sidebands, \texttt{AXIS\_*\_ENABLE=1}, \texttt{LEN\_WIDTH=20} 1~MB MSBs, unreachable \texttt{out\_fifo\_full}), closing \textbf{100\% of non-error RTL blocks} (MM2S \texttt{95.77\%}, S2MM \texttt{97.83\%}, Top \texttt{97.13\%} Block; \texttt{94.51\%} Expr; \texttt{92.43\%} Toggle; \texttt{94.69\%} Code / \texttt{97.35\%} Overall Avg). \texttt{SLVERR}/\texttt{DECERR} handlers (3 MM2S / 3 S2MM blocks) remain intentionally \textbf{unwaived} as future negative-injection TB scope.
+\subsection{Metric-Driven Coverage Closure and Waiver Sign-Off}
+Cadence IMC combines functional and structural RTL code coverage across all 21 tests (Table~\ref{tab:cov_framework}), reaching 100.0\% functional coverage (172/172 bins) and 100.0\% FSM state/transition coverage (21/21). Instead of inflating coverage with trivial auto-generated bins, coverpoints partition real hardware decision boundaries (byte offsets, 4KB proximity, burst length, and write strobes), while cross-coverage on unaligned multi-burst writes even caught an address-prediction bug in the scoreboard during development. Protocol-violation traps remain active as illegal bins. Structural waivers exclude only compile-time disabled logic (such as unaligned-support disable branches, unused sideband signals, unreachable full flags under half-full clamping, and 1~MB upper length bits beyond the 4KB test range), closing 100\% of non-error RTL blocks (97.13\% combined Block, 94.51\% Expression, 92.43\% Toggle, 94.69\% Code Average, and 97.35\% Overall Average). Slave error-response handlers (SLVERR/DECERR: 3 MM2S and 3 S2MM blocks) are intentionally left unwaived as future negative fault-injection work.
 
 \begin{table}[t]
 \centering
 \caption{Cadence IMC Hierarchical Coverage Closure (axi\_dma)}
 \label{tab:cov_framework}
-\setlength{\tabcolsep}{3pt}
+\setlength{\tabcolsep}{4pt}
 \resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}lcccc@{}}
+\begin{tabular}{@{}lccc@{}}
 \toprule
-\textbf{Metric} & \textbf{Raw Hit / Total} & \textbf{Waived} & \textbf{Post-Waiver} & \textbf{Scope / Gap} \\
+\textbf{Metric} & \textbf{Raw Hit / Total} & \textbf{Waived} & \textbf{Post-Waiver} \\
 \midrule
-Block & 203 / 227 (89.43\%) & 18 & \textbf{203 / 209 (97.13\%)} & 100\% non-err (6 err unwaived) \\
-Expression & 86 / 96 (89.58\%) & 5 & \textbf{86 / 91 (94.51\%)} & 4 err + 1 vec unwaived \\
-Toggle & 1490 / 2333 (63.87\%) & 721 & \textbf{1490 / 1612 (92.43\%)} & Dead + 1~MB MSBs waived \\
-FSM (State+Arc) & 21 / 21 (100.0\%) & 0 & \textbf{21 / 21 (100.0\%)} & Read 8/8, Write 13/13 \\
-Functional (12 CGs) & 172 / 172 (100.0\%) & 0 & \textbf{172 / 172 (100.0\%)} & Tier 1--4 (\texttt{ignore} err) \\
+Block & 203 / 227 (89.43\%) & 18 & \textbf{203 / 209 (97.13\%)} \\
+Expression & 86 / 96 (89.58\%) & 5 & \textbf{86 / 91 (94.51\%)} \\
+Toggle & 1490 / 2333 (63.87\%) & 721 & \textbf{1490 / 1612 (92.43\%)} \\
+FSM (State+Arc) & 21 / 21 (100.0\%) & 0 & \textbf{21 / 21 (100.0\%)} \\
+Code / Overall Avg & 80.96\% / 90.48\% & -- & \textbf{94.69\% / 97.35\%} \\
+Functional (12 CGs) & 172 / 172 (100.0\%) & 0 & \textbf{172 / 172 (100.0\%)} \\
 \bottomrule
 \end{tabular}%
 }
 \end{table}
 
-\subsection{Silicon Corner-Case Defect Resolved: Output Status Retirement Hazard (Defect D1)}
-Verification of the baseline open-source core exposed a critical protocol hazard in \texttt{axi\_dma\_rd.v}:
-\begin{itemize}
-    \item \textbf{Root Cause:} Baseline RTL asserted \texttt{s\_valid} (\texttt{m\_axis\_read\_desc\_status\_valid}) immediately on final memory read handshake (\texttt{m\_axi\_rvalid \&\& m\_axi\_rready \&\& m\_axi\_rlast}), ignoring beats still buffered inside internal pipeline registers under \texttt{m\_axis\_tready = 0} backpressure.
-    \item \textbf{System Failure Mode:} Host software polling \texttt{s\_valid = 1} could prematurely overwrite the source buffer while tail beats remained trapped inside the DMA, causing silent data corruption.
-    \item \textbf{Scoreboard Detection \& RTL Fix:} \texttt{check\_rd\_status} flagged retirement occurring before \texttt{m\_axis\_tlast} drained \texttt{exp\_axis\_queue}. \texttt{axi\_dma\_rd.v} was fixed by anchoring \texttt{s\_valid} to a drain barrier requiring \texttt{RLAST}, empty internal buffers, and final stream handshake (\texttt{m\_axis\_tvalid \&\& m\_axis\_tready \&\& m\_axis\_tlast}).
-    \item \textbf{Empirical Waveform Evidence (Fig.~\ref{fig:defect_d1}):} In the baseline core (\texttt{dma\_rd\_backpressure\_test}, Tag \texttt{0x0C} at \texttt{0x3000}), \texttt{s\_valid} pulses at $t \approx 1020\text{ ns}$ upon \texttt{rlast = 1} while \texttt{tready = 0} stalls 8 beats, creating a \textbf{110~ns (18-cycle) premature window} before \texttt{tlast} completes at $t \approx 1130\text{ ns}$. In the rectified core, \texttt{s\_valid} stays low at \texttt{rlast} ($t = 245\text{ ns}$) and pulses cleanly at $t = 275\text{ ns}$ upon \texttt{tlast \&\& tvalid \&\& tready} (\texttt{s\_tag = 8'h01}).
-\end{itemize}
+\subsection{Baseline RTL Defect Resolved: Premature Status Retirement (Defect D1)}
+Testing the baseline open-source DMA under stream backpressure revealed a serious protocol flaw in axi\_dma\_rd.v: the controller signaled transfer completion as soon as the final word arrived from memory, even when downstream backpressure kept the last several beats trapped inside internal pipeline registers. In a real SoC, software seeing that completion signal could overwrite the source buffer before the stream actually finished draining, causing silent data corruption.
+
+The scoreboard flagged this mismatch immediately because expected stream beats were still pending when completion was asserted. As shown in Fig.~\ref{fig:defect_d1}a, after the memory read burst finishes with m\_axi\_rlast, downstream backpressure (tready = 0) holds 8 of 16 stream beats inside the read pipeline for 110~ns (18 clock cycles), yet the baseline core falsely pulses completion (s\_valid) at $t \approx 1020$~ns. Fixing axi\_dma\_rd.v to gate completion until the memory burst finishes, internal pipeline buffers empty, and the final stream beat handshakes with tlast and tready eliminated the hazard, aligning s\_valid strictly at $t = 275$~ns (Fig.~\ref{fig:defect_d1}b).
 
 \begin{figure*}[t]
     \centering
-    \subfloat[Baseline Core: premature \texttt{s\_valid} at $t \approx 1020\text{ ns}$ (\texttt{tready = 0}).]{%
-        \includegraphics[width=0.46\textwidth]{figures/fig6a_status_bug_waveform.png}%
+    \subfloat[Baseline core: premature s\_valid at $t \approx 1020\text{ ns}$ while tready = 0 holds beats in the pipeline.]{%
+        \includegraphics[width=0.86\textwidth]{figures/fig6a_status_bug_waveform.png}%
         \label{fig:defect_d1_bug}%
-    }
-    \hfill
-    \subfloat[Rectified Core: \texttt{s\_valid} pulses at $t = 275\text{ ns}$ upon stream drain.]{%
-        \includegraphics[width=0.46\textwidth]{figures/fig6b_status_fixed_waveform.png}%
+    }\\[5pt]
+    \subfloat[Rectified core: s\_valid pulses at $t = 275\text{ ns}$ only after full stream drain.]{%
+        \includegraphics[width=0.86\textwidth]{figures/fig6b_status_fixed_waveform.png}%
         \label{fig:defect_d1_fix}%
     }
-    \caption{Silicon Corner-Case Defect D1 Waveform Timing Comparison: (a) Premature Status Retirement in Baseline Core, and (b) Synchronized Stream Drain Retirement in Rectified Core.}
+    \caption{Defect D1 waveform timing comparison: (a) baseline premature retirement, and (b) rectified stream-drain retirement.}
     \label{fig:defect_d1}
 \end{figure*}
 
 \section{Logic Synthesis and Hardware Implementation Results}
 
 \subsection{Cadence Genus Synthesis Methodology}
-The rectified DMA RTL was synthesized in \textbf{Cadence Genus 20.11} targeting the \textbf{Generic Standard-Cell CMOS Library (\texttt{tech.lib})} under nominal conditions ($V_{DD} = 1.1\text{ V}$, $T = 25^\circ\text{C}$), constrained at $T_{\text{clk}} = 6.000\text{ ns}$ ($F_{\text{clk}} = 166.67\text{ MHz}$), 20\% I/O delays ($1.200\text{ ns}$), and automatic clock-gating (Table~\ref{tab:synthesis}).
+The rectified DMA RTL was synthesized in Cadence Genus 20.11 targeting the Generic Standard-Cell CMOS Library (tech.lib) under nominal conditions ($V_{DD} = 1.1\text{ V}$, $T = 25^\circ\text{C}$), constrained at $T_{\text{clk}} = 6.000\text{ ns}$ ($F_{\text{clk}} = 166.67\text{ MHz}$), 20\% I/O delays ($1.200\text{ ns}$), and automatic clock-gating (Table~\ref{tab:synthesis}).
 
 \begin{table}[t]
 \centering
@@ -273,7 +234,7 @@ The rectified DMA RTL was synthesized in \textbf{Cadence Genus 20.11} targeting 
 \toprule
 \textbf{Parameter / Metric} & \textbf{Synthesis Value} & \textbf{Unit / Note} \\
 \midrule
-Target Technology Library & Generic (\texttt{tech.lib}) & Cadence Educational Kit \\
+Target Technology Library & Generic (tech.lib) & Cadence Educational Kit \\
 Target Clock Frequency ($F_{\text{clk}}$) & \textbf{166.67} & MHz ($T_{\text{clk}} = 6.000\text{ ns}$) \\
 Worst / Total Negative Slack & \textbf{+0.836 / 0.000} & ns (+836.1~ps, 13.9\% margin) \\
 Maximum Frequency ($F_{\max}$) & \textbf{193.65} & MHz ($T_{\min} = 5.164\text{ ns}$) \\
@@ -285,48 +246,48 @@ DRVs / Unmapped Latches & \textbf{0 / 0} & Pure synchronous netlist \\
 }
 \end{table}
 
-\emph{Note on Library Normalization:} Silicon area is normalized to 2-input NAND Gate Equivalents ($1.00\ \mu\text{m}^2/\text{GE}$) alongside cell count, while dynamic power reflects peak concurrent full-duplex activity. The $5.164\text{ ns}$ critical path traverses the S2MM write skid buffer control, unaligned barrel shifter, and combinational \texttt{WSTRB} logic to \texttt{m\_axi\_wdata}/\texttt{wstrb}, retaining 13.9\% timing margin for place-and-route.
-
-\subsection{Comparative Evaluation}
-Table~\ref{tab:comparison} contrasts this work against the pre-audit baseline core, a UVM-harness AXI DMA verification architecture~[1], and commercial scatter-gather AXI DMA IP~[2].
+Note on Library Normalization: Silicon area is normalized to 2-input NAND Gate Equivalents ($1.00\ \mu\text{m}^2/\text{GE}$) alongside cell count, while dynamic power reflects peak concurrent full-duplex activity. The $5.164\text{ ns}$ critical path traverses the S2MM write skid buffer control, unaligned barrel shifter, and combinational WSTRB logic to m\_axi\_wdata/wstrb, retaining 13.9\% timing margin for place-and-route.
 
 \begin{table*}[t]
 \centering
-\caption{Comparison with Baseline Core, Published UVM Testbench, and Commercial AXI DMA IP}
+\caption{Comparison with Baseline Core, Published DMA Works, and Commercial AXI DMA IP}
 \label{tab:comparison}
-\setlength{\tabcolsep}{4pt}
-\renewcommand{\arraystretch}{0.94}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{0.92}
 \resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lcccc@{}}
+\begin{tabular}{@{}lccccc@{}}
 \toprule
-\textbf{Feature / Metric} & \textbf{This Work (Rectified)} & \textbf{Baseline Core (Pre-Audit)} & \textbf{UVM Harness TB [1]} & \textbf{AMD/Xilinx AXI DMA [2]} \\
+\textbf{Feature / Metric} & \textbf{This Work (Rectified)} & \textbf{Baseline Core (Pre-Audit)} & \textbf{UVM Harness / TB [1], [10]} & \textbf{ASIC / Secure DMA [12], [13]} & \textbf{AMD/Xilinx AXI DMA [2]} \\
 \midrule
-Architecture & Full-Duplex Decoupled & Full-Duplex (Defect D1) & AXI DMA Memory System & Scatter-Gather / Direct Duplex \\
-AXI Generation & AXI4 / AXI4-Stream & AXI4 / AXI4-Stream & AXI4 & AXI4 / AXI4-Stream \\
-4KB Boundary Clamp & Hardware Auto-Clamp & Hardware Auto-Clamp & Bus Protocol Checked & Hardware Auto-Split \\
-Unaligned Shifting & Hardware Barrel Shift & Hardware Barrel Shift & Testbench Checked & Optional Data Re-alignment \\
-Verification Basis & UVM 1800.2 (6 Agents) & Directed Unit TB & UVM Harness (Port Coercion) & Proprietary IP Regression \\
-vPlan Test Scenarios & \textbf{21 Feature Tests} & Basic Directed & Subsystem UVM Suite & Undisclosed \\
-Coverage Model & \textbf{172 Bins (100\%), 97.13\% Blk} & Not Reported & Code Coverage Improved & Not Disclosed \\
-Synthesis Tech & \textbf{Generic Standard-Cell} & Unaudited & N/A (Verification Focus) & FPGA Soft IP (Config-Dep.) \\
-Clock Frequency & \textbf{166.67~MHz} & N/A & N/A & Device / Config-Dependent \\
-Gate Count / Area & \textbf{54.61~kGE} & N/A & N/A & Config-Dependent (LUT/FF) \\
-WNS Setup Slack & \textbf{+836.1~ps (13.9\%)} & N/A & N/A & N/A \\
+Architecture & Full-Duplex Decoupled & Full-Duplex (Defect D1) & AXI DMA Memory / UVM TB & Memory-Mapped / Secure AXI4 & Scatter-Gather / Direct Duplex \\
+AXI Generation & AXI4 / AXI4-Stream & AXI4 / AXI4-Stream & AXI4 & AXI4 / Memory-Mapped & AXI4 / AXI4-Stream \\
+4KB Boundary Clamp & Hardware Auto-Clamp & Hardware Auto-Clamp & Bus Protocol Checked & FSM-Managed & Hardware Auto-Split \\
+Unaligned Shifting & Hardware Barrel Shift & Hardware Barrel Shift & Testbench Checked & Not Reported & Optional Data Re-alignment \\
+Verification Basis & UVM 1800.2 (6 Agents) & Directed Unit TB & UVM Harness / Agents & Directed / Scoreboard & Proprietary IP Regression \\
+vPlan Test Scenarios & \textbf{21 Feature Tests} & Basic Directed & Subsystem UVM Suite & Directed Test Cases (TC1--TC7) & Undisclosed \\
+Coverage Model & \textbf{172 Bins (100\%), 97.13\% Blk} & Not Reported & Code Coverage Improved & Functional / Timing Checks & Not Disclosed \\
+Synthesis Tech & \textbf{Generic Standard-Cell} & Unaudited & N/A (Verification Focus) & ASIC Flow [12] / FPGA [13] & FPGA Soft IP (Config-Dep.) \\
+Clock Frequency & \textbf{166.67~MHz} & N/A & N/A & Flow-Dependent & Device / Config-Dependent \\
+Gate Count / Area & \textbf{54.61~kGE} & N/A & N/A & ASIC Area Reported [12] & Config-Dependent (LUT/FF) \\
+WNS Setup Slack & \textbf{+836.1~ps (13.9\%)} & N/A & N/A & Timing Closed & N/A \\
 \bottomrule
 \end{tabular}%
 }
 \end{table*}
 
+\subsection{Comparative Evaluation}
+Table~\ref{tab:comparison} contrasts this work against the pre-audit baseline core, prior UVM-based DMA testbenches~[1], [10], recent ASIC and secure AXI4 DMA implementations~[12], [13], and commercial scatter-gather AXI DMA IP~[2]. While UVM platforms such as~[1] and~[10] validate nominal AXI handshaking and register-configured transfers, they do not report ASIC synthesis closure or concurrent full-duplex stress under asymmetric backpressure. Conversely, recent ASIC and secure DMA studies~[12], [13] target physical implementation or security checks using directed test cases without hierarchical functional and structural coverage sign-off. By combining reusable multi-VIP verification, 100.0\% functional coverage across 21 vPlan scenarios, RTL defect rectification, and standard-cell timing closure, the proposed flow provides end-to-end sign-off from protocol level to gate-level netlist.
+
 \section{Conclusion and Future Scope}
-This work audited, verified, and synthesized a full-duplex AXI4 DMA controller using three reusable VIPs, a 6-agent environment, a 14-checker algorithmic scoreboard, and a 21-scenario vPlan. The suite closed \textbf{100.0\% functional coverage (172/172 bins)}, \textbf{100.0\% FSM (21/21)}, and \textbf{97.13\%} post-waiver block coverage, resolved Defect D1, and closed timing at 166.67~MHz (+836.1~ps slack, 54.61~kGE, 150.86~mW) in Cadence Genus. Future work targets Scatter-Gather, 64/128-bit datapaths, and \texttt{SLVERR}/\texttt{DECERR} injection/recovery.
+This work audited, verified, and synthesized a full-duplex AXI4 DMA controller using three reusable VIPs, a 6-agent environment, a 14-checker algorithmic scoreboard, and a 21-scenario vPlan. The suite closed 100.0\% functional coverage (172/172 bins), 100.0\% FSM (21/21), and 97.13\% post-waiver block coverage, resolved Defect D1, and closed timing at 166.67~MHz (+836.1~ps slack, 54.61~kGE, 150.86~mW) in Cadence Genus. Future work targets Scatter-Gather, 64/128-bit datapaths, and SLVERR/DECERR injection/recovery.
 
 \section{Codebase Architecture and Double-Blind Compliance}
-Open-source artifacts are partitioned into \texttt{axi4\_rtl} (\texttt{axi\_dma*.v} with Defect D1 fix, \texttt{axi\_ram.v}, Genus scripts) and \texttt{axi4\_vip} (the three VIP packages, \texttt{dma\_subsystem\_env}, scoreboard, coverage model, and 21-test Makefile flow); repository URLs are omitted for submission and will be restored in the final version.
+Open-source artifacts are partitioned into axi4\_rtl (axi\_dma*.v with Defect D1 fix, axi\_ram.v, Genus scripts) and axi4\_vip (the three VIP packages, dma\_subsystem\_env, scoreboard, coverage model, and 21-test Makefile flow); repository URLs are omitted for submission and will be restored in the final version.
 
 \section*{Acknowledgment}
-\emph{Omitted for Double-Blind Review. Complete funding, mentorship, and laboratory acknowledgments will be restored in the camera-ready manuscript.}
+Omitted for Double-Blind Review. Complete funding, mentorship, and laboratory acknowledgments will be restored in the camera-ready manuscript.
 
-\begin{thebibliography}{9}
+\begin{thebibliography}{13}
 \bibitem{ref1} Anjali and J.~P.~Anita, ``AXI based DMA Memory System Testbench Architecture Using UVM Harness Technique,'' in \emph{Proc.\ 9th Int.\ Conf.\ Advances in Computing and Communication (ICACC)}, 2019, doi:~10.1109/ICACC48162.2019.8986181.
 \bibitem{ref2} AMD/Xilinx, \emph{AXI DMA v7.1 LogiCORE IP Product Guide (PG021)}, Advanced Micro Devices, Inc.
 \bibitem{ref3} ARM Limited, \emph{AMBA AXI and ACE Protocol Specification: AXI3, AXI4, and AXI4-Lite, ACE and ACE-Lite}, ARM IHI 0022H, Oct.~2021.
@@ -336,6 +297,10 @@ Open-source artifacts are partitioned into \texttt{axi4\_rtl} (\texttt{axi\_dma*
 \bibitem{ref7} J. Bergeron, \emph{Writing Testbenches using SystemVerilog}, New York: Springer, 2006.
 \bibitem{ref8} Cadence Design Systems, \emph{Cadence Genus Synthesis Solution User Guide}, Product Version 20.11, San Jose, CA, 2020.
 \bibitem{ref9} Cadence Design Systems, \emph{Cadence Xcelium Logic Simulator \& Integrated Metrics Center (IMC) Reference Manual}, Product Version 20.09, San Jose, CA, 2020.
+\bibitem{ref10} Wang \emph{et~al.}, ``DMA Function Verification Based on UVM Verification Platform,'' in \emph{Proc.\ 6th IEEE Int.\ Conf.\ Integrated Circuits and Microsystems (ICICM)}, 2021, pp.~276--279, doi:~10.1109/ICICM54364.2021.9660239.
+\bibitem{ref11} Elsaid \emph{et~al.}, ``Bridging Formal and Dynamic Verification: A Unified Methodology for Design Verification,'' in \emph{Proc.\ 32nd IEEE Int.\ Conf.\ Electronics, Circuits and Systems (ICECS)}, 2025, doi:~10.1109/ICECS66544.2025.11270540.
+\bibitem{ref12} Gabriel \emph{et~al.}, ``Design and Implementation of a Memory-Mapped DMA Controller using ASIC Flow,'' in \emph{Proc.\ 11th IEEE Int.\ Conf.\ Communication and Electronics Systems (ICCES)}, 2026, pp.~715--719, doi:~10.1109/ICCES70397.2026.11762648.
+\bibitem{ref13} Kumari \emph{et~al.}, ``Design and Verification of a Secure Access DMA Controller with AXI4 Interface,'' in \emph{Proc.\ 11th IEEE Int.\ Conf.\ Communication and Electronics Systems (ICCES)}, 2026, pp.~801--806, doi:~10.1109/ICCES70397.2026.11762555.
 \end{thebibliography}
 
 \end{document}
