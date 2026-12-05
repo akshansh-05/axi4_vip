@@ -171,6 +171,8 @@ Synthesized in **Cadence Genus 20.11** targeting `tech.lib` (`1.1 V`, `25 °C`, 
 | **Dynamic / Leakage / Total Power** | **150.86 / 0.84 / 151.70** | mW (Peak concurrent full-duplex) |
 | **DRVs / Unmapped Latches** | **0 / 0** | Pure synchronous netlist |
 
+![Cadence Genus Synthesized Gate-Level Schematic (axi_dma)](asic/reports/genus_synthesized_schematic.png)
+
 ---
 
 ## Quick Start (Cadence Xcelium & Genus)
