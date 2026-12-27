@@ -63,7 +63,7 @@ axi4_vip/
 The audited `axi_dma` core (`ENABLE_UNALIGNED = 1`) bridges a 32-bit AXI4 Memory-Mapped master interface with independent 32-bit egress (`m_axis_read_data_*`) and ingress (`s_axis_write_data_*`) AXI4-Stream channels:
 - **MM2S Read Engine (`axi_dma_rd`):** Dual FSMs decouple `AR` burst generation from `R`-to-Stream packing through a combinational barrel shifter (`addr[1:0]`), a half-full throttled output FIFO, tail `TKEEP` masking, and `TLAST` framing.
 - **S2MM Write Engine (`axi_dma_wr`):** A 5-state FSM (`IDLE`, `START`, `WRITE`, `FINISH_BURST`, `DROP_DATA`) paired with a 2-stage skid pipeline and output FIFO absorbs `AW`/`W` stalls, masks unaligned head/tail `WSTRB` lanes, zero-pads early `TLAST` truncations, drains excess beats without deadlock, and tracks up to 32 in-flight write bursts via a status FIFO.
-- **4KB Page-Boundary Clamping (ARM Rule A3.4.1):** Both engines enforce $n = \min(\text{rem\_len},\ 4096 - \text{addr}[11{:}0],\ 64 - \text{addr}[1{:}0])$ and $\text{AxLEN} = \lceil(\text{addr}[1{:}0] + n)/4\rceil - 1$.
+- **4KB Page-Boundary Clamping (ARM Rule A3.4.1):** Both engines enforce `n = min(rem_len, 4096 - addr[11:0], 64 - addr[1:0])` and `AxLEN = ceil((addr[1:0] + n) / 4) - 1`.
 - **RTL Changes from Base Core:** Pruned six unused AXI4 sideband outputs (`AWLOCK/CACHE/PROT`, `ARLOCK/CACHE/PROT`) in `axi_dma.v` and rectified the MM2S completion-drain bug in `axi_dma_rd.v`.
 
 ---
