@@ -12,6 +12,28 @@ This repository implements an **IEEE 1800.2 Universal Verification Methodology (
 
 The environment integrates **three reusable Verification IP (VIP) packages** into a **six-agent dual-mode topology**, driven by a **five-stage autonomous scoreboard** (zero static golden files) and a **12-covergroup, 172-bin functional coverage model** across **21 feature tests** (`55` sub-scenarios). During backpressure stress, the scoreboard exposed a baseline RTL defect (**Defect D1**, premature MM2S completion before buffered stream beats drained), which was rectified and closed at **100.0% functional**, **100.0% FSM**, and **97.13% post-waiver block coverage** in Cadence Xcelium/IMC, followed by pre-layout logic synthesis in Cadence Genus at **166.67 MHz** (`+836.1 ps` setup slack).
 
+### Project at a Glance
+
+| Aspect | Summary |
+|---|---|
+| Methodology | IEEE 1800.2 UVM (6-agent dual-mode environment, 3 reusable VIPs) |
+| EDA Flow | Cadence Xcelium, IMC, SimVision, and Genus 20.11 |
+| Codebase Scale | `9,962` lines SystemVerilog (`90` files) vs. `2,438` lines Verilog (`4` files) |
+| Verification Plan | `21` feature tests (`55` sub-scenarios) across MM2S, S2MM, and concurrency |
+| Functional & FSM Coverage | `100.0%` Functional (`172/172` bins), `100.0%` FSM (`21/21` states + arcs) |
+| Code Coverage (Post-Waiver) | `97.13%` Block, `94.51%` Expression, `92.43%` Toggle, `94.69%` Code Avg |
+| RTL Defect Found & Fixed | Defect D1 premature MM2S completion under egress `TREADY = 0` stalls |
+| Pre-Layout Synthesis | `166.67 MHz`, `+836.1 ps` WNS, `54,612.0` $\mu\text{m}^2$, `150.86 mW`, `0` DRVs |
+
+### Key Engineering Highlights
+
+- **Race-Free Reusable VIPs.** All three VIP packages (`axi_mm_pkg`, `axis_pkg`, `dma_desc_pkg`) isolate drivers and monitors with `default input #1step output #0` clocking blocks, while enforcing AXI4 protocol rules as hard constraints and leaving stimulus knobs `soft` for clean inline overrides.
+- **Dual-Topology Reuse.** A single `dma_subsystem_env` switches between `DMA_STANDALONE` (active VIP memory slaves for controlled stalls) and `SUBSYSTEM` (RTL `axi_ram` slave with passive memory monitoring) using `uvm_config_db` without modifying hierarchy.
+- **Autonomous Reference Checking.** Instead of static golden files, the 5-stage scoreboard derives expected stream and memory payloads dynamically, absorbs `±50`-cycle descriptor-to-stream skew, masks zero-strobe padding on early `TLAST` truncation, verifies excess-beat draining, and enforces empty queues in `check_phase`.
+- **Real Protocol Bug Discovery.** Combining sustained egress backpressure with the `SCB_MM2S_EARLY_STATUS` temporal check exposed Defect D1 in the baseline `axi_dma_rd.v`, where `s_valid` pulsed `11` clock cycles before `_tlast` asserted at `100 MHz`.
+- **Disciplined Waiver Policy.** Waivers exclude only compile-time disabled paths, pruned sidebands, and unreachable upper length bits, while leaving `6` slave error-response (`SLVERR`/`DECERR`) handler blocks unwaived as planned negative fault-injection work.
+- **End-to-End Closure.** Following RTL rectification and coverage closure, pre-layout synthesis in Cadence Genus closed timing cleanly with `+836.1 ps` setup slack (`13.9%` margin) and zero DRVs or inferred latches.
+
 ### Credits
 | Role | Details |
 |---|---|
@@ -223,6 +245,19 @@ cd asic
 ./run_synth.sh
 ```
 Synthesis reports are written to `asic/reports/` (`timing.rpt`, `area.rpt`, `power.rpt`, `gates.rpt`, `qor.rpt`, `check_design.rpt`).
+
+---
+
+## Documentation & Reference Guide
+
+| Document | Contents |
+|---|---|
+| [`docs/AXI4_DMA_UVM_VERIFICATION_PROJECT_SUMMARY.md`](docs/AXI4_DMA_UVM_VERIFICATION_PROJECT_SUMMARY.md) | Complete end-to-end project summary and verification results |
+| [`docs/AXI4_DMA_VIP_AND_COMPONENT_LEARNING_GUIDE.md`](docs/AXI4_DMA_VIP_AND_COMPONENT_LEARNING_GUIDE.md) | Walkthrough of VIP classes, agents, and testbench components |
+| [`DMA_vPLAN/AXI4_DMA_vPlan.xlsx`](DMA_vPLAN/AXI4_DMA_vPlan.xlsx) | Full verification plan covering `21` tests and `55` sub-scenarios |
+| [`docs/code_coverage_signoff_waivers.md`](docs/code_coverage_signoff_waivers.md) | Detailed Cadence IMC waiver justifications and unwaived gaps |
+| [`asic/axi_dma_synthesis_report.md`](asic/axi_dma_synthesis_report.md) | Cadence Genus 20.11 pre-layout timing, area, and power report |
+| [`axi4_rtl`](https://github.com/akshansh-05/axi4_rtl) | Companion Verilog-2001 RTL repository with Defect D1 fix |
 
 ---
 
